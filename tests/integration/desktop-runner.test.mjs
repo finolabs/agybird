@@ -187,8 +187,9 @@ test('a user who takes the front back before the paste is waited for, and the pa
 const idleReads = (context, idleSeq) => names(context).filter((name) => name === 'probe').map((_, index) => idleSeq[Math.min(index, idleSeq.length - 1)]);
 
 test('a user back at the Mac during the retry\'s checks is waited for again before the app comes forward', async () => {
-  // Preflight, the first wait (probe, clipboard, probe), the retry's wait, then
-  // busy at the check right before the switch and once more in the wait, then idle.
+  // Preflight, the first wait (probe, clipboard, probe), the retry's wait (a
+  // probe), the probe after the checks, then busy at the probe after the
+  // clipboard is saved and once more in the wait, then idle.
   const idleSeq = [60, 60, 60, 60, 60, 0.1, 0.1, 60, 60, 60];
   const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', idleSeq });
   const { envelope } = await run(context);
@@ -208,6 +209,30 @@ test('a user back at the Mac during the retry\'s checks is waited for again befo
   assert.equal(order.filter((name) => name === 'paste-input').length, 2);
   assert.equal(context.fake().clipboard, 'user clipboard');
   assert.equal(context.fake().frontmost, 'com.example.other', 'the front goes back to the app the user took it for');
+});
+
+test('a user who copies and switches apps during the retry\'s checks gets the newer clipboard and front back', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userAtChecks: { clipboard: 'copied during the checks', frontmost: 'com.example.third' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  const order = names(context);
+  const second = order.lastIndexOf('paste-input');
+  const retry = order.slice(order.indexOf('paste-input') + 1, second);
+  // The clipboard is saved after the checks, between two probes, right before the switch.
+  assert.deepEqual(retry.slice(retry.lastIndexOf('read-input') + 1), ['probe', 'clipboard-get', 'probe', 'front', 'clipboard-set']);
+  assert.equal(context.fake().clipboard, 'copied during the checks');
+  assert.equal(context.fake().frontmost, 'com.example.third', 'the front goes back to the app in front at the last probe');
+});
+
+test('a retry check that fails leaves the front and the clipboard to the user', async () => {
+  const context = setup({ frontLostBeforePaste: 1, userAtChecks: { composer: 'typed by the user', frontmost: 'com.example.third' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1);
+  assert.ok(!order.slice(order.indexOf('paste-input')).includes('restore'), 'the front was not moved');
+  assert.equal(context.fake().frontmost, 'com.example.third');
+  assert.equal(context.fake().clipboard, 'user clipboard');
 });
 
 test('a user who stays at the Mac after the retry\'s checks blocks the run when the shared wait runs out: no switch, no paste', async () => {

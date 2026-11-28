@@ -726,13 +726,15 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (now.on_screen === false) throw new Blocked('not_on_screen', 'The Antigravity window is not on the Space on screen (it is on another Space, minimized, hidden or full screen), and switching to it would move the screen; bring it to this Space and retry. Nothing was pasted or sent.');
   };
   const userActive = () => new Blocked('user_active', `The keyboard or mouse stayed in use for ${Math.round(idleWaitMs() / 1000)} s, so the run did not take the front from the user; retry when the Mac is idle. Nothing was pasted or sent.`);
-  const waitForIdleUser = async () => {
+  // With save false it only waits, for a caller that saves them later itself.
+  const waitForIdleUser = async ({ save = true } = {}) => {
     const pollMs = Number(env.AGYBIRD_DESKTOP_POLL_MS) > 0 ? Number(env.AGYBIRD_DESKTOP_POLL_MS) : IDLE_POLL_MS;
     idleUntil ??= Date.now() + idleWaitMs();
     const until = idleUntil;
     for (;;) {
       const now = await bridge(['probe']);
       refuse(now);
+      if (quiet(now) && !save) return { frontmost: now.frontmost };
       if (quiet(now)) {
         const clipboard = await bridge(['clipboard-get']);
         const again = await bridge(['probe']);
@@ -983,9 +985,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         await restoreClipboard();
         saved = null;
         for (;;) {
-          const again = await waitForIdleUser();
-          userFront = again.frontmost;
-          saved = { clipboard: again.clipboard };
+          // Nothing is saved until the checks pass: a check that throws leaves
+          // the clipboard and the front to the user, untouched.
+          await waitForIdleUser({ save: false });
           // Checked with the app still behind (the read back takes seconds):
           // the same untitled conversation, nothing running or asking in it,
           // the same project, This Computer, the same preset and an empty input.
@@ -996,13 +998,24 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           const typed = await bridge(['read-input', UNTITLED]);
           if (normalized(typed.value) !== '') throw new Error('The new conversation\'s input is no longer empty (was the app in use?); nothing was pasted or sent.');
           // Those checks take seconds, so the user is checked again right
-          // before the switch. One back at the Mac is waited for again, within
-          // the same budget, and the checks run again after the wait; the
-          // clipboard holds nothing of the run's yet, so nothing is restored.
+          // before the switch, and the clipboard and the app in front are
+          // saved then, as waitForIdleUser does: what the user copied or
+          // switched to during the checks is what goes back. One back at the
+          // Mac is waited for again, within the same budget, and the checks
+          // run again after the wait; the clipboard holds nothing of the run's
+          // yet, so nothing is restored.
           const now = await bridge(['probe']);
           refuse(now);
-          if (quiet(now)) break;
-          saved = null;
+          if (quiet(now)) {
+            const clipboard = await bridge(['clipboard-get']);
+            const last = await bridge(['probe']);
+            refuse(last);
+            if (quiet(last)) {
+              userFront = last.frontmost;
+              saved = { clipboard };
+              break;
+            }
+          }
           if (Date.now() >= idleUntil) throw userActive();
         }
         const back = await bridge(['front']);

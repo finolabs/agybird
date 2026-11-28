@@ -51,6 +51,7 @@
 // clipboardItems (every item of the clipboard, as clipboard-get saves it whole),
 // restoreFails (clipboard-restore answers ok false), frontFails (front leaves
 // the app behind), frontLostBeforePaste (another app is in front at the paste),
+// userAtChecks ({ clipboard, frontmost } the user sets during a paste retry's checks),
 // notListed (new-conversation finds no such project).
 // Each call records the app in front as it starts in frontmostAtCalls.
 //
@@ -503,6 +504,12 @@ function answer() {
     case 'read-input': {
       const input = pick(args[0], 'Message input');
       if (input.error) return { error: input.error };
+      // userAtChecks ({ clipboard, frontmost }): the user copies something and
+      // switches apps while a paste retry checks the conversation, once.
+      if (state.userAtChecks && state.calls.some(([name]) => name === 'paste-input')) {
+        Object.assign(state, state.userAtChecks);
+        delete state.userAtChecks;
+      }
       return { ok: true, value: input.node.rival ? state.rivalComposer : state.composer };
     }
     case 'clear-input': {
