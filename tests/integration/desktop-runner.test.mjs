@@ -1362,7 +1362,18 @@ test('a cancel on screen loads older messages before it presses Stop in its own 
   const context = setup({ stuck: true, olderHidden: 2 });
   context.env.AGYBIRD_DESKTOP_POLL_MS = '5000';
   const { child, done } = start(context);
-  while (context.fake().sent !== true) await new Promise((resolve) => setTimeout(resolve, 20));
+  // The signal waits until the runner has bound its conversation from Send's
+  // answer (marked on the lock): the fake reports `sent` before that answer
+  // reaches the runner, and a cancel inside the Send call has no title to load in.
+  const bound = () => {
+    try {
+      return JSON.parse(readFileSync(lockFile(context), 'utf8')).conversation === TITLE;
+    } catch {
+      return false;
+    }
+  };
+  while (!bound()) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(context.fake().olderPresses, undefined, 'nothing loaded before the signal');
   child.kill('SIGTERM');
   const { envelope } = await done;
   assert.equal(envelope.status, 'error');
