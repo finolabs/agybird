@@ -720,15 +720,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // One budget for every wait of the run's start, the paste retries
   // included, so the start never outlives the lock's pre-Send margin.
   let idleUntil = null;
+  const idleWaitMs = () => (Number(env.AGYBIRD_DESKTOP_IDLE_WAIT_MS) >= 0 && env.AGYBIRD_DESKTOP_IDLE_WAIT_MS !== undefined ? Number(env.AGYBIRD_DESKTOP_IDLE_WAIT_MS) : IDLE_WAIT_MS);
+  const refuse = (now) => {
+    if (now.locked) throw new Blocked('screen_locked', 'The screen is locked; unlock it and retry. Nothing was pasted or sent.');
+    if (now.on_screen === false) throw new Blocked('not_on_screen', 'The Antigravity window is not on the Space on screen (it is on another Space, minimized, hidden or full screen), and switching to it would move the screen; bring it to this Space and retry. Nothing was pasted or sent.');
+  };
+  const userActive = () => new Blocked('user_active', `The keyboard or mouse stayed in use for ${Math.round(idleWaitMs() / 1000)} s, so the run did not take the front from the user; retry when the Mac is idle. Nothing was pasted or sent.`);
   const waitForIdleUser = async () => {
-    const waitMs = Number(env.AGYBIRD_DESKTOP_IDLE_WAIT_MS) >= 0 && env.AGYBIRD_DESKTOP_IDLE_WAIT_MS !== undefined ? Number(env.AGYBIRD_DESKTOP_IDLE_WAIT_MS) : IDLE_WAIT_MS;
     const pollMs = Number(env.AGYBIRD_DESKTOP_POLL_MS) > 0 ? Number(env.AGYBIRD_DESKTOP_POLL_MS) : IDLE_POLL_MS;
-    idleUntil ??= Date.now() + waitMs;
+    idleUntil ??= Date.now() + idleWaitMs();
     const until = idleUntil;
-    const refuse = (now) => {
-      if (now.locked) throw new Blocked('screen_locked', 'The screen is locked; unlock it and retry. Nothing was pasted or sent.');
-      if (now.on_screen === false) throw new Blocked('not_on_screen', 'The Antigravity window is not on the Space on screen (it is on another Space, minimized, hidden or full screen), and switching to it would move the screen; bring it to this Space and retry. Nothing was pasted or sent.');
-    };
     for (;;) {
       const now = await bridge(['probe']);
       refuse(now);
@@ -738,7 +739,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         refuse(again);
         if (quiet(again)) return { frontmost: again.frontmost, clipboard };
       }
-      if (Date.now() >= until) throw new Blocked('user_active', `The keyboard or mouse stayed in use for ${Math.round(waitMs / 1000)} s, so the run did not take the front from the user; retry when the Mac is idle. Nothing was pasted or sent.`);
+      if (Date.now() >= until) throw userActive();
       await sleep(pollMs);
     }
   };
@@ -961,8 +962,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 
       // Paste, clear and Send act only while the app shows the untitled new
       // conversation. A user who took the front back before the paste lost
-      // nothing: the clipboard and the front go back to them, and the run waits
-      // for them to be idle again, then pastes again, PASTE_ATTEMPTS times in all.
+      // nothing: the clipboard goes back to them, the front stays where they
+      // put it, and the run waits for them to be idle again, then pastes again,
+      // PASTE_ATTEMPTS times in all.
       for (let attempt = 1; ; attempt += 1) {
         clipboardHeld = true;
         await bridge(['clipboard-set'], { input: prompt });
@@ -980,18 +982,29 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         // the front stays where they put it.
         await restoreClipboard();
         saved = null;
-        const again = await waitForIdleUser();
-        userFront = again.frontmost;
-        saved = { clipboard: again.clipboard };
-        // Checked with the app still behind (the read back takes seconds):
-        // the same untitled conversation, nothing running or asking in it,
-        // the same project, This Computer, the same preset and an empty input.
-        const reopened = await checkOpened();
-        if (reopened.title !== UNTITLED) throw new Error(`The Antigravity app no longer shows the new conversation (it shows ${JSON.stringify(reopened.title)}); nothing was pasted or sent.`);
-        if (reopened.running || reopened.dialog) throw new Error('The new conversation is already running or asking something; nothing was pasted or sent.');
-        if (reopened.preset !== evidence.preset) throw new Error(`The app's permissions preset changed while the run waited (${JSON.stringify(evidence.preset)} to ${JSON.stringify(reopened.preset)}); nothing was pasted or sent.`);
-        const typed = await bridge(['read-input', UNTITLED]);
-        if (normalized(typed.value) !== '') throw new Error('The new conversation\'s input is no longer empty (was the app in use?); nothing was pasted or sent.');
+        for (;;) {
+          const again = await waitForIdleUser();
+          userFront = again.frontmost;
+          saved = { clipboard: again.clipboard };
+          // Checked with the app still behind (the read back takes seconds):
+          // the same untitled conversation, nothing running or asking in it,
+          // the same project, This Computer, the same preset and an empty input.
+          const reopened = await checkOpened();
+          if (reopened.title !== UNTITLED) throw new Error(`The Antigravity app no longer shows the new conversation (it shows ${JSON.stringify(reopened.title)}); nothing was pasted or sent.`);
+          if (reopened.running || reopened.dialog) throw new Error('The new conversation is already running or asking something; nothing was pasted or sent.');
+          if (reopened.preset !== evidence.preset) throw new Error(`The app's permissions preset changed while the run waited (${JSON.stringify(evidence.preset)} to ${JSON.stringify(reopened.preset)}); nothing was pasted or sent.`);
+          const typed = await bridge(['read-input', UNTITLED]);
+          if (normalized(typed.value) !== '') throw new Error('The new conversation\'s input is no longer empty (was the app in use?); nothing was pasted or sent.');
+          // Those checks take seconds, so the user is checked again right
+          // before the switch. One back at the Mac is waited for again, within
+          // the same budget, and the checks run again after the wait; the
+          // clipboard holds nothing of the run's yet, so nothing is restored.
+          const now = await bridge(['probe']);
+          refuse(now);
+          if (quiet(now)) break;
+          saved = null;
+          if (Date.now() >= idleUntil) throw userActive();
+        }
         const back = await bridge(['front']);
         if (back.ok !== true) throw new Error('Antigravity did not come back to the front for the paste; nothing was pasted or sent.');
       }

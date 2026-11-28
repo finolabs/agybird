@@ -4,7 +4,7 @@ All notable changes to Agybird are documented in this file.
 
 ## Unreleased
 
-- A desktop run whose user took the front back before the paste landed now waits for them to be idle again and pastes again (three tries) instead of ending `error` with `not_frontmost`.
+- A desktop run whose user took the front back before the paste landed now waits for them to be idle again, checks the new conversation and then the user once more right before the app comes forward, and pastes again (three tries) instead of ending `error` with `not_frontmost`.
 - A read-only task's prompt now tells Antigravity to read with its file tools and, when it must run a command, to run one plain command per call (no pipes, `;` or `&&`), so a single allow-rule can cover it.
 - `--help` on a companion command prints the options it takes; a job with no response text no longer renders as `null`.
 - The desktop transport can archive the conversations of finished runs (finolabs/agybird#62): `setup --archive-finished on` archives each run's conversation once its reply is read, and the `archive` command archives this repository's earlier ones. Off by default; only a row alone and Idle in its project is archived, and nothing is deleted. Desktop runs now always record `evidence.project`.

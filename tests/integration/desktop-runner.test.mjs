@@ -162,6 +162,7 @@ test('a paste refused before it pastes leaves no prompt behind and warns of none
   assert.equal(envelope.status, 'error');
   const order = names(context);
   assert.ok(!order.includes('clear-input') && !order.includes('send'));
+  assert.equal(order.filter((name) => name === 'paste-input').length, 3, 'three paste attempts in all, then the run stops');
   assert.ok(!envelope.warnings.some((warning) => /left unsent|may still be in the Antigravity app input/.test(warning)), envelope.warnings.join(' | '));
   assert.equal(context.fake().clipboard, 'user clipboard');
 });
@@ -180,6 +181,48 @@ test('a user who takes the front back before the paste is waited for, and the pa
   assert.ok(between.includes('snapshot') && between.includes('read-input'));
   assert.ok(between.lastIndexOf('read-input') < between.lastIndexOf('front'), 'checked with the app behind, then brought forward');
   assert.ok(!order.slice(order.indexOf('paste-input'), second).includes('restore'), 'the front stays with the user');
+});
+
+// The idle seconds each probe of the run read, in order (idleSeq, the last repeated).
+const idleReads = (context, idleSeq) => names(context).filter((name) => name === 'probe').map((_, index) => idleSeq[Math.min(index, idleSeq.length - 1)]);
+
+test('a user back at the Mac during the retry\'s checks is waited for again before the app comes forward', async () => {
+  // Preflight, the first wait (probe, clipboard, probe), the retry's wait, then
+  // busy at the check right before the switch and once more in the wait, then idle.
+  const idleSeq = [60, 60, 60, 60, 60, 0.1, 0.1, 60, 60, 60];
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', idleSeq });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  const order = names(context);
+  const idle = idleReads(context, idleSeq);
+  // Every switch to the app comes right after a probe that found the user idle.
+  order.forEach((name, index) => {
+    if (name !== 'front') return;
+    assert.equal(order[index - 1], 'probe', `the call before front #${index} checks the user`);
+    assert.ok(idle[order.slice(0, index).filter((n) => n === 'probe').length - 1] >= 3, `front #${index} follows an idle reading`);
+  });
+  const second = order.lastIndexOf('paste-input');
+  const retry = order.slice(order.indexOf('paste-input') + 1, second);
+  assert.equal(retry.filter((name) => name === 'front').length, 1, 'one switch, only once the user was idle again');
+  assert.equal(retry.filter((name) => name === 'read-input').length, 2, 'the checks run again after the second wait');
+  assert.equal(order.filter((name) => name === 'paste-input').length, 2);
+  assert.equal(context.fake().clipboard, 'user clipboard');
+  assert.equal(context.fake().frontmost, 'com.example.other', 'the front goes back to the app the user took it for');
+});
+
+test('a user who stays at the Mac after the retry\'s checks blocks the run when the shared wait runs out: no switch, no paste', async () => {
+  const context = setup({ frontLostBeforePaste: 1, idleSeq: [60, 60, 60, 60, 60, 0.1] });
+  context.env.AGYBIRD_DESKTOP_IDLE_WAIT_MS = '50';
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'blocked');
+  assert.equal(envelope.evidence.blocked_reason, 'user_active');
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'front').length, 1, 'the app was not brought forward again');
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'nothing pasted while the user was active');
+  assert.ok(!order.includes('send'));
+  assert.equal(context.fake().clipboard, 'user clipboard');
+  assert.equal(context.fake().frontmost, 'com.example.other', 'the front stays where the user put it');
+  assert.equal(existsSync(join(context.stateDir, 'desktop.lock')), false, 'lock released');
 });
 
 test('a user who keeps typing past the wait is never interrupted: blocked, nothing touched', async () => {
