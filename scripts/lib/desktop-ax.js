@@ -578,7 +578,7 @@ function seeAll(nodes) {
   if (!range) return null;
   for (let at = range.start; at < range.end; at += 1) {
     const match = /^See all \((\d+)\)$/.exec(nodes[at].label || '');
-    if (match && (nodes[at].role === 'AXButton' || nodes[at].role === 'AXLink')) return { index: at, count: Number(match[1]) };
+    if (match && (nodes[at].role === 'AXButton' || nodes[at].role === 'AXLink')) return { index: at, hidden: Number(match[1]) };
   }
   return null;
 }
@@ -1109,7 +1109,7 @@ const COMMANDS = {
     if (nodes.truncated) throw new Error('truncated');
     const shown = sidebarState(nodes, title, project, staticText);
     const more = seeAll(nodes);
-    return { grouped: shown.grouped, statuses: shown.rows.map((row) => row.status), more: more ? more.count : 0 };
+    return { grouped: shown.grouped, statuses: shown.rows.map((row) => row.status), more: more ? more.hidden : 0 };
   },
   // Loads the older messages of the conversation titled `expected` once, with
   // the app behind; { pressed: false } when it already shows them all.
@@ -1149,7 +1149,7 @@ const COMMANDS = {
     if (!more) return { pressed: false };
     press(nodes[more.index], 'See all');
     delay(0.6);
-    return { pressed: true, count: more.count };
+    return { pressed: true, hidden: more.hidden };
   },
   'archive-row'(app, name, project) {
     if (!name || !project) throw new Error('usage: archive-row <title> <project>');

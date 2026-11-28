@@ -610,7 +610,7 @@ test('billing controls are named, the quota banner is read with its refresh, and
     { depth: 2, role: 'AXStaticText', label: '', value: "Your plan's baseline quota will refresh on 11/29/2026, 1:56:58 AM. To continue using this model now, enable AI Credit overages." },
   ];
   assert.deepEqual(JSON.parse(JSON.stringify(quotaBanner(nodes))), { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' });
-  assert.deepEqual(JSON.parse(JSON.stringify(seeAll(nodes))), { index: 3, count: 165 });
+  assert.deepEqual(JSON.parse(JSON.stringify(seeAll(nodes))), { index: 3, hidden: 165 });
   assert.equal(quotaBanner(nodes.slice(0, 4)), null);
 });
 

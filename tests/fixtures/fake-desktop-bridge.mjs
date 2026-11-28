@@ -668,7 +668,7 @@ function answer() {
     case 'see-all':
       if (!state.sidebarMore || state.seeAll) return { pressed: false };
       state.seeAll = true;
-      return { pressed: true, count: state.sidebarMore };
+      return { pressed: true, hidden: state.sidebarMore };
     case 'open-row':
       if (state.openRowFails) return { error: 'not_found: sidebar row' };
       (state.opened ??= 0);
