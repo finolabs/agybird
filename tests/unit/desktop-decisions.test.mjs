@@ -596,3 +596,21 @@ test('the Orchestrator item reads as its model and effort', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(modelMenu(nodes).map(({ name, effort }) => [name, effort]))), [['Orchestrator Gemini 4 Neon', 'High'], ['Claude Opus 5.5', 'Medium']]);
 });
 
+test('billing controls are named, the quota banner is read with its refresh, and See all is found in the sidebar', () => {
+  const { billingControl, quotaBanner, seeAll } = loadAxDecisions();
+  for (const label of ['Enable Overages', 'See Plans', 'Upgrade']) assert.equal(billingControl(label), true, label);
+  for (const label of ['Copy', 'Dismiss', 'Archive conversation']) assert.equal(billingControl(label), false, label);
+  const nodes = [
+    { depth: 0, role: 'AXWindow', label: 'Antigravity' },
+    { depth: 1, role: 'AXWebArea', label: 'Antigravity' },
+    { depth: 2, role: 'AXGroup', label: 'Sidebar' },
+    { depth: 3, role: 'AXButton', label: 'See all (165)' },
+    { depth: 2, role: 'AXStaticText', label: '', value: 'Baseline model quota reached' },
+    { depth: 2, role: 'AXButton', label: 'Dismiss' },
+    { depth: 2, role: 'AXStaticText', label: '', value: "Your plan's baseline quota will refresh on 11/29/2026, 1:56:58 AM. To continue using this model now, enable AI Credit overages." },
+  ];
+  assert.deepEqual(JSON.parse(JSON.stringify(quotaBanner(nodes))), { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' });
+  assert.deepEqual(JSON.parse(JSON.stringify(seeAll(nodes))), { index: 3, count: 165 });
+  assert.equal(quotaBanner(nodes.slice(0, 4)), null);
+});
+

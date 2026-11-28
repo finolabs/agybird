@@ -71,7 +71,7 @@ test('a read task runs in a new conversation of the workspace project and return
   assert.equal(envelope.status, 'success');
   assert.equal(envelope.response, 'READY');
   const { conversation_marker: marker, ...evidence } = envelope.evidence;
-  assert.deepEqual(evidence, { transport: 'desktop', app_version: '2.35.2', preset: 'Request Review', session_resumed: false, changed_files: [], project: 'ws', model: 'Gemini 3.8 Flash Medium', conversation_title: 'Fake Task - ws - Antigravity' });
+  assert.deepEqual(evidence, { transport: 'desktop', app_version: '2.35.2', preset: 'Request Review', session_resumed: false, changed_files: [], project: 'ws', model: 'Gemini 3.8 Flash Medium', branch: null, conversation_title: 'Fake Task - ws - Antigravity' });
   assert.match(marker, /^[0-9a-f]{16}$/);
   const calls = context.fake().calls;
   assert.deepEqual(calls.find((call) => call[0] === 'new-conversation'), ['new-conversation', 'ws']);
@@ -1482,3 +1482,35 @@ test('an error the app shows in place of the reply ends the turn: a quota error 
   assert.equal(second.status, 'error');
   assert.match(second.warnings.join(' '), /answered the turn with an error: Something went wrong/);
 });
+
+// Guards from the controls research (2026-11-28).
+test('the app quota banner blocks model_quota before anything is pasted', async () => {
+  const context = setup({ runningPolls: 1, quotaBanner: { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.evidence.blocked_reason, 'model_quota');
+  assert.equal(envelope.evidence.quota_reset, '11/29/2026, 1:56:58 AM');
+  assert.ok(!names(context).includes('clipboard-set'));
+});
+
+test('a conversation on another branch than the folder has checked out is refused before the paste', async () => {
+  const context = setup({ runningPolls: 1, branch: 'some-other-branch' });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /would work on branch "some-other-branch"/);
+  assert.ok(!names(context).includes('clipboard-set'));
+  const same = setup({ runningPolls: 1, reply: 'READY' });
+  const head = spawnSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: same.cwd, encoding: 'utf8' }).stdout.trim();
+  same.fake();
+  writeFileSync(same.env.AGYBIRD_FAKE_DESKTOP_STATE, JSON.stringify({ ...same.fake(), branch: head }));
+  const ok = await run(same);
+  assert.equal(ok.envelope.status, 'success', ok.envelope.warnings.join(' | '));
+  assert.equal(ok.envelope.evidence.branch, head);
+});
+
+test('a row behind See all is shown before it counts as missing', async () => {
+  const context = settled({ runningPolls: 4, reply: 'READY', sidebarMore: 165 });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.ok(names(context).includes('see-all'));
+});
+

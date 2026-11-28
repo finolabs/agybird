@@ -334,6 +334,12 @@ function resolveProject(cwd, directory, { create = true } = {}) {
   return { name, created: false };
 }
 
+// The branch checked out in `cwd`, or null (no repository, a detached HEAD).
+function checkedOutBranch(cwd) {
+  const result = spawnSync('git', ['-c', 'core.fsmonitor=false', 'symbolic-ref', '--short', '-q', 'HEAD'], { cwd, encoding: 'utf8', shell: false, windowsHide: true, timeout: 10_000 });
+  return result.status === 0 ? String(result.stdout ?? '').trim() || null : null;
+}
+
 function fileHash(path) {
   try {
     return createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -606,7 +612,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // the sidebar lists no row of it. `limit(ms)` gives each call's options.
   const openOwnRow = async (via, limit) => {
     const name = rowTitle(conversation, projectName);
-    const { statuses } = await via(['sidebar-state', name, projectName], limit());
+    let { statuses, more } = await via(['sidebar-state', name, projectName], limit());
+    if (statuses.length === 0 && more > 0) {
+      await via(['see-all'], limit());
+      ({ statuses } = await via(['sidebar-state', name, projectName], limit()));
+    }
     if (statuses.length === 0) return false;
     for (let n = 0; n < statuses.length; n += 1) {
       await via(['open-row', name, projectName, String(n)], limit(PRESS_TIMEOUT_MS));
@@ -1006,6 +1016,18 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         evidence.effort = chosen.effort;
         evidence.models = chosen.models;
       }
+      // The conversation's branch must be the folder's: the agent works on
+      // the branch the app shows, not necessarily the one checked out here.
+      evidence.branch = opened.branch ?? null;
+      const here = checkedOutBranch(options.cwd);
+      if (opened.branch && here && opened.branch !== here) throw new Error(`The new conversation would work on branch ${JSON.stringify(opened.branch)}, but ${options.cwd} has ${JSON.stringify(here)} checked out; nothing was pasted or sent. Check the project's branch in the app.`);
+      // The app's banner says the chosen model's quota is spent: nothing is
+      // pasted, and the caller can move to another model at once.
+      const afterModel = options.model !== undefined || options.effort !== undefined ? await bridge(['snapshot']) : opened;
+      if (afterModel.quota_banner) {
+        evidence.quota_reset = afterModel.quota_banner.refresh;
+        throw new Blocked('model_quota', `The Antigravity app says the quota of ${JSON.stringify(evidence.model ?? 'the chosen model')} is spent${afterModel.quota_banner.refresh ? ` (it refreshes on ${afterModel.quota_banner.refresh})` : ''}; nothing was pasted or sent. Run the task on another model (--model), or later.`);
+      }
 
       clipboardHeld = true;
       await bridge(['clipboard-set'], { input: prompt });
@@ -1088,6 +1110,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         return { kind: 'error' };
       }
       if (side.grouped !== true) return { kind: 'ungrouped' };
+      // The row may sit behind "See all (N)": show every row (the sidebar's
+      // view changes, nothing else) and read once more.
+      if ((side.statuses ?? []).length === 0 && side.more > 0) {
+        try {
+          await bridge(['see-all']);
+          side = await bridge(['sidebar-state', rowTitle(conversation, project), project]);
+        } catch (error) {
+          if (error instanceof Cancelled) throw error;
+          return { kind: 'error' };
+        }
+      }
       const statuses = (side.statuses ?? []).filter((status) => typeof status === 'string');
       return statuses.length === 0 ? { kind: 'missing' } : { kind: 'rows', statuses };
     };

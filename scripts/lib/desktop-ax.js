@@ -546,6 +546,43 @@ function chooseModelItem(models, wanted, effort) {
   return named[0];
 }
 
+// Controls that spend money or change the plan: never pressed, whatever a
+// caller asks.
+function billingControl(label) {
+  return /Enable Overages|See Plans|Upgrade|Overage|Buy|Purchase|Subscribe|Credits/i.test(String(label || ''));
+}
+
+// The banner the app shows in the conversation when the chosen model's quota
+// is spent ("Baseline model quota reached"), with when it refreshes; null
+// without one.
+function quotaBanner(nodes, read) {
+  const textOf = read || readNode;
+  const area = conversationArea(nodes);
+  if (!area) return null;
+  for (let at = area.start + 1; at < area.end; at += 1) {
+    if (nodes[at].role !== 'AXStaticText') continue;
+    const text = String(textOf(nodes[at])).trim();
+    if (!/quota reached$/i.test(text)) continue;
+    let detail = '';
+    for (let next = at + 1; next < Math.min(area.end, at + 6); next += 1) if (nodes[next].role === 'AXStaticText') { detail = String(textOf(nodes[next])).trim(); break; }
+    const refresh = /refresh on ([^.]+?(?:AM|PM)?)\./i.exec(detail);
+    return { text, refresh: refresh ? refresh[1].trim() : null };
+  }
+  return null;
+}
+
+// The sidebar's "See all (N)" control, when it hides older rows: its index
+// and N, or null.
+function seeAll(nodes) {
+  const range = sidebarRange(nodes);
+  if (!range) return null;
+  for (let at = range.start; at < range.end; at += 1) {
+    const match = /^See all \((\d+)\)$/.exec(nodes[at].label || '');
+    if (match && (nodes[at].role === 'AXButton' || nodes[at].role === 'AXLink')) return { index: at, count: Number(match[1]) };
+  }
+  return null;
+}
+
 // desktop-decisions:end
 
 function get(element, name) {
@@ -631,6 +668,7 @@ function find(nodes, role, prefix) {
 
 function press(node, what) {
   if (!node) throw new Error(`not_found: ${what}`);
+  if (billingControl(node.label)) throw new Error(`refused: ${what} is a billing control`);
   if ($.AXUIElementPerformAction(node.element, $('AXPress')) !== 0) throw new Error(`press_failed: ${what}`);
 }
 
@@ -699,6 +737,8 @@ function snapshot(nodes) {
     project: current(nodes, 'Select project'),
     // 2.36 only; null on 2.35, which has no such picker.
     location: current(nodes, 'Where the agent runs'),
+    branch: current(nodes, 'Branch'),
+    quota_banner: quotaBanner(nodes, staticText),
     title: title(nodes),
     running: running(nodes),
     sendable: Boolean(find(nodes, 'AXButton', 'Send message')),
@@ -1068,7 +1108,8 @@ const COMMANDS = {
     const nodes = tree(app);
     if (nodes.truncated) throw new Error('truncated');
     const shown = sidebarState(nodes, title, project, staticText);
-    return { grouped: shown.grouped, statuses: shown.rows.map((row) => row.status) };
+    const more = seeAll(nodes);
+    return { grouped: shown.grouped, statuses: shown.rows.map((row) => row.status), more: more ? more.count : 0 };
   },
   // Loads the older messages of the conversation titled `expected` once, with
   // the app behind; { pressed: false } when it already shows them all.
@@ -1099,9 +1140,26 @@ const COMMANDS = {
   },
   // Archives the one Idle sidebar row of `title` in `project`, with the app
   // behind: the row leaves the sidebar, the conversation is kept (archived).
+  // Shows every conversation in the sidebar ("See all (N)"), with the app
+  // behind; { pressed: false } when nothing is hidden.
+  'see-all'(app) {
+    const nodes = tree(app);
+    if (nodes.truncated) throw new Error('truncated');
+    const more = seeAll(nodes);
+    if (!more) return { pressed: false };
+    press(nodes[more.index], 'See all');
+    delay(0.6);
+    return { pressed: true, count: more.count };
+  },
   'archive-row'(app, name, project) {
     if (!name || !project) throw new Error('usage: archive-row <title> <project>');
-    const nodes = tree(app);
+    let nodes = tree(app);
+    // A row older than the sidebar's recent list is behind "See all".
+    if (!nodes.truncated && sidebarState(nodes, name, project, staticText).rows.length === 0 && seeAll(nodes)) {
+      press(nodes[seeAll(nodes).index], 'See all');
+      delay(0.6);
+      nodes = tree(app);
+    }
     if (nodes.truncated) throw new Error('truncated');
     press(nodes[archiveButton(nodes, name, project, staticText)], 'Archive conversation');
     return { ok: true };

@@ -37,6 +37,10 @@ The app's model menu (`Select model, current: …` in the composer) lists each m
 
 When the app answers a turn with its quota error ("Individual quota reached … Resets in …"), that is no reply: the run ends `blocked: model_quota` with `evidence.model` and `evidence.quota_reset`. The companion then reads `agy`'s usage and runs the task once more on the model with the most quota left that the app lists and that is not in the spent model's pool (a Gemini model out of quota moves to a Claude or GPT one, and the other way round); with none known to have quota, the job ends `blocked: model_quota`.
 
+## Guards before the paste
+
+Before it pastes, the run also checks two things the new conversation shows. The `Branch, current: …` picker must name the branch checked out in `--cwd` (a detached HEAD or a folder outside a repository is not checked); otherwise the run ends `error` with nothing pasted, and `evidence.branch` records the branch. The app's "… quota reached" banner for the chosen model ends `blocked: model_quota` at once, with the refresh time it gives in `evidence.quota_reset`, so no turn is spent on a model out of quota. Controls that spend money or change the plan (`Enable Overages`, `See Plans`, `Upgrade` and the like) are never pressed, whatever the run reads. A run whose sidebar row sits behind `See all (N)` presses it (the sidebar's view changes, nothing else) before it counts the row as missing; the `archive` command does the same.
+
 ## Permissions
 
 The app's permissions preset is the user's own setting: the runner accepts `Request Review`, `Default`, `Auto` and `Turbo` and never changes it. Under `Auto` and `Turbo` the app may run commands and edit files without asking, and the envelope warns so. Read mode then only detects changes after the fact: any change to the working tree, or a moved `HEAD`, makes the run `error`, and `changed_files` names the files. Files git ignores are not compared. In write mode `diff_stat` adds the added and removed lines of each changed file, against `HEAD`.

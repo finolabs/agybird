@@ -469,6 +469,8 @@ function answer() {
         preset: running ? null : state.preset,
         model: state.model,
         agent_error: state.sent && !running ? state.agentError ?? null : null,
+        branch: state.branch ?? null,
+        quota_banner: state.quotaBanner ?? null,
         project: shownProject(),
         location: shownLocation(),
         title: shownTitle,
@@ -623,6 +625,8 @@ function answer() {
       state.shownElsewhere = elsewhere;
       const missing = state.sidebarMissing || (state.sidebarMissingAfter !== undefined && state.sidebarReads.length > state.sidebarMissingAfter);
       if (state.sidebarUngrouped) return { grouped: false, statuses: [] };
+      // sidebarMore: the run's row hides behind "See all (N)" until it is pressed.
+      if (state.sidebarMore && !state.seeAll) return { grouped: true, statuses: [], more: state.sidebarMore };
       // sidebarRows: statuses of other conversations, keyed "<name>|<project>".
       if (state.sidebarRows?.[`${args[0]}|${args[1]}`]) return { grouped: true, statuses: state.sidebarRows[`${args[0]}|${args[1]}`] };
       // The sidebar lists the conversation by its name, without " - <project> - Antigravity".
@@ -661,6 +665,10 @@ function answer() {
       (state.archived ??= []).push(`${args[0]}|${args[1]}`);
       return { ok: true };
     }
+    case 'see-all':
+      if (!state.sidebarMore || state.seeAll) return { pressed: false };
+      state.seeAll = true;
+      return { pressed: true, count: state.sidebarMore };
     case 'open-row':
       if (state.openRowFails) return { error: 'not_found: sidebar row' };
       (state.opened ??= 0);
