@@ -935,16 +935,21 @@ const COMMANDS = {
   // In the new conversation (app in front), lists the models of the model
   // menu with their efforts and, when `wanted` names one (or `effort` alone
   // asks for the current model's), presses it and reads the choice back. The
-  // menu is always closed again.
-  'choose-model'(app, wanted, effort) {
+  // menu is closed again when the call ends normally; one left open throws.
+  // Each press needs the untitled new conversation (`expectedTitle`) on
+  // screen in the same read that finds the control.
+  'choose-model'(app, expectedTitle, wanted, effort) {
     let nodes = tree(app);
+    requireTitle(nodes, expectedTitle);
     const picker = choosePicker(nodes, 'Select model');
     press(nodes[picker.index], 'Select model');
     delay(0.8);
     let models;
     let chosen = null;
+    let open = true;
     try {
       nodes = tree(app);
+      requireTitle(nodes, expectedTitle);
       models = modelMenu(nodes, staticText);
       if (wanted || effort) {
         chosen = chooseModelItem(models, wanted || picker.current, effort);
@@ -953,13 +958,19 @@ const COMMANDS = {
       }
     } finally {
       // Still open (nothing pressed, or a failed press): close it, and check.
-      for (let tries = 0; tries < 3; tries += 1) {
+      for (let tries = 0; tries <= 3; tries += 1) {
         const now = tree(app);
-        if (modelMenu(now, staticText).length === 0) break;
+        if (modelMenu(now, staticText).length === 0) {
+          open = false;
+          break;
+        }
+        if (tries === 3) break;
+        requireTitle(now, expectedTitle);
         press(now[choosePicker(now, 'Select model').index], 'Select model');
         delay(0.6);
       }
     }
+    if (open) throw new Error('menu_open: the model menu stayed open; close it in the app');
     const current = choosePicker(tree(app), 'Select model').current;
     if (chosen && plain(current).indexOf(plain(chosen.name)) < 0) throw new Error(`not_chosen: the app shows ${current}`);
     return { ok: true, current, model: chosen ? chosen.name : null, effort: chosen ? chosen.effort : null, models: models.map((model) => ({ name: model.name, effort: model.effort })) };
