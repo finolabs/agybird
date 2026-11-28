@@ -996,7 +996,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         const wantedEffort = options.effort === undefined ? '' : (EFFORT_LABELS[options.effort] ?? options.effort);
         let chosen;
         try {
-          chosen = await bridge(['choose-model', options.model ?? '', wantedEffort], { timeoutMs: 30_000 });
+          chosen = await bridge(['choose-model', UNTITLED, options.model ?? '', wantedEffort], { timeoutMs: 30_000 });
         } catch (error) {
           const reason = / failed: (effort_mismatch|model_not_listed): (.*)$/.exec(error.message);
           if (reason) throw new Blocked(reason[1], `${reason[1] === 'effort_mismatch' ? `The thinking effort asked for is not the one set in the Antigravity app: ${reason[2]}. Choose it in the app's model menu (its Thinking effort submenu), or ask for that effort` : `The Antigravity app lists no model ${JSON.stringify(reason[2])}`}; nothing was pasted or sent.`);
@@ -1132,6 +1132,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (before.head !== now.head) warnings.push('HEAD moved during the run.');
       return evidence.changed_files.length > 0 || before.head !== now.head;
     };
+    // A quota error the app shows after Send: the turn may have done part of
+    // the task first, so it is reported with what changed and never run again
+    // (only the quota banner before the paste, `model_quota`, is retried).
+    const quotaAfterSend = (shown) => {
+      const reset = /Resets in ([0-9hms ]+)/i.exec(shown)?.[1]?.trim() ?? null;
+      evidence.quota_reset = reset;
+      const changed = changesSince();
+      const what = `The model ${JSON.stringify(evidence.model ?? 'in use')} in the Antigravity app ran out of quota after the task was sent${reset ? ` (it resets in ${reset})` : ''}`;
+      if (changed && options.mode === 'read') throw new Error(`${what}, and the run changed the working tree in read mode.`);
+      throw new Blocked('model_quota_after_send', `${what}; the turn may have done part of the task${changed ? ' (see changed_files)' : ''}, so it is not run again. Check the working tree, then run it on another model (--model), or later.`);
+    };
     let state;
     let sawRunning = false;
     // Sidebar reads in a row that found no row of the run's (B2: 3 end the run).
@@ -1193,11 +1204,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       // failed turn): nothing runs, and there is no reply to read.
       if (!state.running && !state.dialog && state.reply === null && typeof state.agent_error === 'string' && (sawRunning || state.agent_error !== baselineError)) {
         turnOver = true;
-        if (/quota (?:reached|exceeded|exhausted)/i.test(state.agent_error)) {
-          const reset = /Resets in ([0-9hms ]+)/i.exec(state.agent_error)?.[1]?.trim() ?? null;
-          evidence.quota_reset = reset;
-          throw new Blocked('model_quota', `The model ${JSON.stringify(evidence.model ?? 'in use')} in the Antigravity app is out of quota${reset ? ` (it resets in ${reset})` : ''}; run the task on another model (--model), or later.`);
-        }
+        if (/quota (?:reached|exceeded|exhausted)/i.test(state.agent_error)) quotaAfterSend(state.agent_error);
         throw new Error(`The Antigravity app answered the turn with an error: ${state.agent_error.slice(0, 300)}`);
       }
       // A turn has ended once it was seen running, or once a new reply replaced the one on screen.
@@ -1231,14 +1238,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       await putClipboardBack(clipboard);
     }
 
-    // The app answers a turn whose model is out of quota with an error line
-    // in place of a reply: that is no reply, and the caller may run the task
-    // again on a model that has quota.
-    if (typeof response === 'string' && response.length < 600 && /^\s*Error:.*\bquota (?:reached|exceeded|exhausted)\b/i.test(response)) {
-      const reset = /Resets in ([0-9hms ]+)/i.exec(response)?.[1]?.trim() ?? null;
-      evidence.quota_reset = reset;
-      throw new Blocked('model_quota', `The model ${JSON.stringify(evidence.model ?? 'in use')} in the Antigravity app is out of quota${reset ? ` (it resets in ${reset})` : ''}; run the task on another model (--model), or later.`);
-    }
+    // An app that writes its quota error as the reply itself: taken as one
+    // only when it is the whole reply, one short line, and the turn was never
+    // seen running; a real reply that quotes such an error stays a reply.
+    if (!sawRunning && typeof response === 'string' && response.length < 600 && !response.trim().includes('\n') && /^\s*Error:.*\bquota (?:reached|exceeded|exhausted)\b/i.test(response)) quotaAfterSend(response);
     let status = 'success';
     let structured = null;
     if (schema) {

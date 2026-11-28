@@ -346,9 +346,12 @@ async function executeJob(directory, job, env) {
     });
     let { envelope } = await runOnce(request);
     // agybird:desktop-start
-    // A desktop run whose model was out of quota sent nothing that ran: it
-    // runs once more on the app's model with the most quota left (Fio,
-    // 28/11/2026), read from agy's usage, never one of the same quota pool.
+    // A desktop run blocked `model_quota` (the app's quota banner, found
+    // before the paste) sent nothing: it runs once more on the app's model
+    // with the most quota left (Fio, 28/11/2026), read from agy's usage, never
+    // one of the same quota pool. A quota error after Send ends
+    // `model_quota_after_send` and is never run again: that turn may have
+    // done part of the task.
     if (request.transport === 'desktop' && envelope?.status === 'blocked' && envelope.evidence?.blocked_reason === 'model_quota' && readJob(directory, job.id)?.status !== 'cancelled') {
       const fallback = desktopFallbackModel(envelope.evidence, { cwd: job.workspace, env });
       if (fallback) {

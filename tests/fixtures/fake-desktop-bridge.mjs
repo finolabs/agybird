@@ -482,10 +482,13 @@ function answer() {
     // choose-model: the app's model menu (models: [{ name, effort }]).
     case 'choose-model': {
       const models = state.models ?? [{ name: 'Gemini 3.8 Flash', effort: 'Medium' }, { name: 'Gemini 4 Argon', effort: 'Medium' }, { name: 'Claude Opus 5.5', effort: 'Medium' }, { name: 'GPT-OSS 120B (Medium)', effort: null }];
+      // As desktop-ax.js: only while the untitled new conversation is on screen.
+      if (!args[0]) return { error: 'usage: the expected conversation title is required' };
+      if (title() !== args[0]) return { error: 'other_conversation' };
       let chosen = null;
-      if (args[0] || args[1]) {
+      if (args[1] || args[2]) {
         try {
-          chosen = decisions.chooseModelItem(models, args[0] || state.model, args[1]);
+          chosen = decisions.chooseModelItem(models, args[1] || state.model, args[2]);
         } catch (error) {
           return { error: error.message };
         }
