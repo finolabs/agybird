@@ -30,7 +30,7 @@ import {
 import { renderJobTable, renderOutcome } from './lib/render.mjs';
 import { resolveAgyBinary } from './agybird.mjs';
 import { collectScope } from './lib/scope.mjs';
-import { chooseModel, readQuota, TIERS } from './lib/quota.mjs';
+import { chooseModel, coveringLimits, readQuota, TIERS } from './lib/quota.mjs';
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const RUNNER_PATH = join(SCRIPT_DIRECTORY, 'agybird.mjs');
@@ -254,18 +254,20 @@ async function executeJob(directory, job, env) {
   }, CANCEL_POLL_MS);
   watch.unref();
   try {
-    const { envelope } = await runRunner({
+    const runOnce = (current) => runRunner({
       workspace: job.workspace,
-      request,
+      request: current,
       env,
       onSpawn: (child) => {
         runner = child;
+        runnerExited = false;
         child.once('exit', () => { runnerExited = true; });
         updateJob(directory, job.id, { runnerPid: child.pid });
         // A cancel that landed between the claim and this spawn is honoured now.
         stopIfCancelled();
       },
     });
+    let { envelope } = await runOnce(request);
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
     writeFileSync(renderedPath(directory, job.id), rendered, { mode: 0o600 });

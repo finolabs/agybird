@@ -78,6 +78,8 @@ const MAX_RUNS = 5;
 const ATTACH_WAIT_MS = 120_000;
 // Presses of the app's "Load older messages" while looking for the run's own message.
 const LOAD_OLDER_MAX = 8;
+// The CLI's effort names as the app's Thinking effort shows them.
+const EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' };
 // Reads in a row of the run's title without its message before the run ends.
 const UNMARKED_READS = 3;
 // Reads of the window after a sidebar row is opened, and the wait between them.
@@ -904,6 +906,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const before = workTree(options.cwd);
     // The reply already on screen when the turn starts; a resumed conversation has one.
     let baselineReply = null;
+    // The error already on screen when the turn starts (a resumed conversation).
+    let baselineError = null;
     if (!before) warnings.push('The workspace is not a git repository, so changes the run made could not be checked.');
 
     if (resume.question !== null) {
@@ -930,6 +934,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       evidence.preset = waiting.preset;
       warnings.push(...presetWarnings(waiting.preset));
       baselineReply = waiting.reply;
+      baselineError = waiting.agent_error ?? null;
       // A refused answer pressed nothing and the app still waits, so only a
       // pressed one, or one whose call failed after it may have pressed, counts as sent.
       answering = true;
@@ -982,6 +987,25 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (opened.location !== null && opened.location !== undefined && opened.location !== 'This Computer') throw new Error(`The new conversation would run the agent on ${JSON.stringify(opened.location)}, not This Computer; nothing was pasted or sent.`);
       evidence.preset = opened.preset;
       warnings.push(...presetWarnings(opened.preset));
+      evidence.model = opened.model ?? null;
+      // A model or an effort asked for: chosen from the app's model menu (the
+      // app is in front for the new conversation anyway). Every model it lists
+      // is reported with the effort set for it in the app, so a caller can
+      // pick the cheapest one that fits.
+      if (options.model !== undefined || options.effort !== undefined) {
+        const wantedEffort = options.effort === undefined ? '' : (EFFORT_LABELS[options.effort] ?? options.effort);
+        let chosen;
+        try {
+          chosen = await bridge(['choose-model', options.model ?? '', wantedEffort], { timeoutMs: 30_000 });
+        } catch (error) {
+          const reason = / failed: (effort_mismatch|model_not_listed): (.*)$/.exec(error.message);
+          if (reason) throw new Blocked(reason[1], `${reason[1] === 'effort_mismatch' ? `The thinking effort asked for is not the one set in the Antigravity app: ${reason[2]}. Choose it in the app's model menu (its Thinking effort submenu), or ask for that effort` : `The Antigravity app lists no model ${JSON.stringify(reason[2])}`}; nothing was pasted or sent.`);
+          throw error;
+        }
+        evidence.model = chosen.current;
+        evidence.effort = chosen.effort;
+        evidence.models = chosen.models;
+      }
 
       clipboardHeld = true;
       await bridge(['clipboard-set'], { input: prompt });
@@ -1165,6 +1189,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         return emit(envelope({ status: 'needs_permission', category: options.category, requests: [permissionRequest(state.dialog)], warnings: [...warnings, 'The run is waiting in the Antigravity app for an answer to a permission prompt.'], evidence }));
       }
       if (state.running) sawRunning = true;
+      // The app put an error where the reply goes (a model out of quota, a
+      // failed turn): nothing runs, and there is no reply to read.
+      if (!state.running && !state.dialog && state.reply === null && typeof state.agent_error === 'string' && (sawRunning || state.agent_error !== baselineError)) {
+        turnOver = true;
+        if (/quota (?:reached|exceeded|exhausted)/i.test(state.agent_error)) {
+          const reset = /Resets in ([0-9hms ]+)/i.exec(state.agent_error)?.[1]?.trim() ?? null;
+          evidence.quota_reset = reset;
+          throw new Blocked('model_quota', `The model ${JSON.stringify(evidence.model ?? 'in use')} in the Antigravity app is out of quota${reset ? ` (it resets in ${reset})` : ''}; run the task on another model (--model), or later.`);
+        }
+        throw new Error(`The Antigravity app answered the turn with an error: ${state.agent_error.slice(0, 300)}`);
+      }
       // A turn has ended once it was seen running, or once a new reply replaced the one on screen.
       if (!state.running && state.reply !== null && (sawRunning || state.reply !== baselineReply)) {
         // ...and only once the sidebar shows no row of its title In Progress
@@ -1196,6 +1231,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       await putClipboardBack(clipboard);
     }
 
+    // The app answers a turn whose model is out of quota with an error line
+    // in place of a reply: that is no reply, and the caller may run the task
+    // again on a model that has quota.
+    if (typeof response === 'string' && response.length < 600 && /^\s*Error:.*\bquota (?:reached|exceeded|exhausted)\b/i.test(response)) {
+      const reset = /Resets in ([0-9hms ]+)/i.exec(response)?.[1]?.trim() ?? null;
+      evidence.quota_reset = reset;
+      throw new Blocked('model_quota', `The model ${JSON.stringify(evidence.model ?? 'in use')} in the Antigravity app is out of quota${reset ? ` (it resets in ${reset})` : ''}; run the task on another model (--model), or later.`);
+    }
     let status = 'success';
     let structured = null;
     if (schema) {

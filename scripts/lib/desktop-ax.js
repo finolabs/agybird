@@ -319,6 +319,19 @@ function reply(nodes, read) {
   return lines.join('\n');
 }
 
+// The error the app shows in place of the last reply (2.36 draws it as a
+// button "Error <text>" right under `Agent said`, such as a quota error), or
+// null when the last reply is a reply.
+function agentError(nodes) {
+  const headings = withinConversation(nodes, (node) => node.role === 'AXHeading' && node.label === 'Agent said', 'Agent said');
+  if (headings.length === 0) return null;
+  const heading = headings[headings.length - 1];
+  const start = subtreeEnd(nodes, heading);
+  const node = nodes[start];
+  if (!node || node.depth !== nodes[heading].depth || node.role !== 'AXButton' || !/^Error\b/.test(node.label)) return null;
+  return node.label.replace(/^Error\s*/, '').trim() || 'Error';
+}
+
 // How a new conversation opens. 2.35 lists each project in the sidebar, its
 // name button followed by its own `New Conversation in Project` link:
 // { layout: 'sidebar', index } of that link. 2.36 has one `New Conversation`
@@ -493,6 +506,46 @@ function archiveButton(nodes, title, project, read) {
   return buttons[0];
 }
 
+// The open model menu of the new conversation: every model it lists, with the
+// thinking effort set for it in the app (Low, Medium, High, Extra High; null
+// for a model that has none), read from the items inside the conversation's
+// web area (the macOS menu bar has menu items of its own).
+const EFFORTS = ['Low', 'Medium', 'High', 'Extra High'];
+function modelMenu(nodes, read) {
+  const textOf = read || readNode;
+  const area = conversationArea(nodes);
+  if (!area) throw new Error('not_found: conversation');
+  const models = [];
+  for (let at = area.start + 1; at < area.end; at += 1) {
+    if (nodes[at].role !== 'AXMenuItem') continue;
+    const texts = [];
+    for (let inner = at + 1; inner < subtreeEnd(nodes, at); inner += 1) if (nodes[inner].role === 'AXStaticText') texts.push(String(textOf(nodes[inner])).trim());
+    if (texts.length === 0 || /^(View Usage|Google AI)/.test(texts[0])) continue;
+    // "Orchestrator" shows its model and effort together: "Gemini 4 Neon High".
+    const joined = EFFORTS.indexOf(texts[1]) < 0 ? new RegExp(`^(.+) (${EFFORTS.join('|')})$`).exec(texts[1] || '') : null;
+    if (joined) models.push({ index: at, name: `${texts[0]} ${joined[1]}`, effort: joined[2] });
+    else models.push({ index: at, name: texts[0], effort: EFFORTS.indexOf(texts[1]) >= 0 ? texts[1] : null });
+  }
+  return models;
+}
+
+// The model `wanted` names: its name, or its name with an effort ("gemini-4-
+// argon-medium", "Claude Opus 5.5 High"), compared on letters and digits only.
+// An effort that differs from the one set for that model in the app throws
+// `effort_mismatch`: the app changes it only from a submenu that opens on
+// hover, which the runner never drives.
+const plain = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function chooseModelItem(models, wanted, effort) {
+  const want = plain(wanted);
+  const named = models.filter((model) => plain(model.name) === want || (model.effort && plain(model.name + model.effort) === want));
+  const other = named.length ? null : models.find((model) => EFFORTS.some((level) => plain(model.name + level) === want));
+  if (other) throw new Error(`effort_mismatch: ${other.name} is set to ${other.effort || 'no effort'} in the app`);
+  if (named.length === 0) throw new Error(`model_not_listed: ${wanted}`);
+  if (named.length > 1) throw new Error(`several_controls: model ${wanted}`);
+  if (effort && plain(effort) !== plain(named[0].effort)) throw new Error(`effort_mismatch: ${named[0].name} is set to ${named[0].effort || 'no effort'} in the app`);
+  return named[0];
+}
+
 // desktop-decisions:end
 
 function get(element, name) {
@@ -651,6 +704,7 @@ function snapshot(nodes) {
     sendable: Boolean(find(nodes, 'AXButton', 'Send message')),
     dialog: dialogs(nodes, staticText).map((prompt) => ({ question: prompt.question, options: prompt.options, permission: prompt.permission }))[0] || null,
     reply: reply(nodes, staticText),
+    agent_error: agentError(nodes),
   };
 }
 
@@ -838,6 +892,38 @@ const COMMANDS = {
   // and read the picker back. The agent must run on This Computer before and
   // after. Where it runs, the branch, the model and the preset are never
   // changed; any mismatch throws, and nothing is pasted or sent.
+  // In the new conversation (app in front), lists the models of the model
+  // menu with their efforts and, when `wanted` names one (or `effort` alone
+  // asks for the current model's), presses it and reads the choice back. The
+  // menu is always closed again.
+  'choose-model'(app, wanted, effort) {
+    let nodes = tree(app);
+    const picker = choosePicker(nodes, 'Select model');
+    press(nodes[picker.index], 'Select model');
+    delay(0.8);
+    let models;
+    let chosen = null;
+    try {
+      nodes = tree(app);
+      models = modelMenu(nodes, staticText);
+      if (wanted || effort) {
+        chosen = chooseModelItem(models, wanted || picker.current, effort);
+        press(nodes[chosen.index], `model ${chosen.name}`);
+        delay(0.6);
+      }
+    } finally {
+      // Still open (nothing pressed, or a failed press): close it, and check.
+      for (let tries = 0; tries < 3; tries += 1) {
+        const now = tree(app);
+        if (modelMenu(now, staticText).length === 0) break;
+        press(now[choosePicker(now, 'Select model').index], 'Select model');
+        delay(0.6);
+      }
+    }
+    const current = choosePicker(tree(app), 'Select model').current;
+    if (chosen && plain(current).indexOf(plain(chosen.name)) < 0) throw new Error(`not_chosen: the app shows ${current}`);
+    return { ok: true, current, model: chosen ? chosen.name : null, effort: chosen ? chosen.effort : null, models: models.map((model) => ({ name: model.name, effort: model.effort })) };
+  },
   'new-conversation'(app, project) {
     const shown = tree(app);
     const opened = chooseNewConversation(shown, project);

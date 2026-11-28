@@ -70,14 +70,18 @@ test('--via picks the transport for one call either way', async () => {
   assert.equal(json(await context.companion(['task', '--via', 'cli', '--json', 'Say hi'])).envelope.evidence.transport, undefined);
 });
 
-test('a model or an effort is refused on the desktop transport', async () => {
-  const context = workspace();
-  for (const flags of [['--model', 'x'], ['--effort', 'high']]) {
-    const run = await context.companion(['task', '--via', 'desktop', ...flags, 'Say hi']);
-    assert.notEqual(run.code, 0);
-    assert.match(run.stderr, new RegExp(`${flags[0]}.*desktop`));
-  }
-  assert.equal(context.fake().calls, undefined);
+test('a model named on the desktop transport is chosen in the app, and an out-of-quota model is swapped for one with quota', async () => {
+  const context = workspace({ reply: 'hi', models: [{ name: 'Gemini 3.8 Flash', effort: 'Medium' }, { name: 'Claude Sonnet 5.5', effort: 'Medium' }], quotaModels: ['Gemini 3.8 Flash Medium'] });
+  context.choose('desktop');
+  context.env.FAKE_AGY_USAGE = ['Gemini Models\tWeekly Limit Remaining\t0%\t2026-11-14T09:54:37Z', 'Claude and GPT models\tWeekly Limit Remaining\t90%\t2026-11-17T16:40:15Z'].join('\n') + '\n';
+  const named = json(await context.companion(['task', '--model', 'claude-sonnet-5-5-medium', '--json', 'Say hi']));
+  assert.equal(named.envelope.evidence.model, 'Claude Sonnet 5.5 Medium');
+  context.set({ model: 'Gemini 3.8 Flash Medium' });
+  const swapped = json(await context.companion(['task', '--json', 'Say hi']));
+  assert.equal(swapped.envelope.status, 'success', JSON.stringify(swapped.envelope.warnings));
+  assert.equal(swapped.envelope.response, 'hi');
+  assert.equal(swapped.envelope.evidence.model, 'Claude Sonnet 5.5 Medium');
+  assert.match(swapped.envelope.warnings.join(' '), /out of quota .* ran again on Claude Sonnet 5.5 Medium/);
 });
 
 test('a review on the desktop transport parses the findings block of the reply', async () => {
