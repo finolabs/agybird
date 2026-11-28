@@ -1147,8 +1147,8 @@ test('on 2.36 a marker in a sidebar title neither follows a rename into another 
 
 // Runs that wait with the app free (docs/specs/desktop-sessions.md, B1–B5, C4).
 const sidebarReads = (context) => names(context).filter((name) => name === 'sidebar-state').length;
-const settled = (state) => {
-  const context = setup(state);
+const settled = (state, options) => {
+  const context = setup(state, options);
   context.env.AGYBIRD_DESKTOP_SETTLE_MS = '0';
   return context;
 };
@@ -1552,10 +1552,29 @@ test('a conversation on another branch than the folder has checked out is refuse
   assert.equal(ok.envelope.evidence.branch, head);
 });
 
+test('a conversation titled "Upgrade the lockfile" in a project named credits-api is opened and read, not refused as billing', async () => {
+  const context = settled({ version: '2.36.0', runningPolls: 4, reply: 'READY', pickerCurrent: 'studio', pickerProjects: ['credits-api'], title: 'Upgrade the lockfile - credits-api - Antigravity' }, { project: 'credits-api' });
+  const { envelope } = await run(context, [], 'Upgrade the lockfile.');
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.equal(envelope.response, 'READY');
+  assert.ok(context.fake().pressed.includes('credits-api Project Settings'));
+  assert.ok(names(context).includes('open-row'));
+});
+
 test('a row behind See all is shown before it counts as missing', async () => {
   const context = settled({ runningPolls: 4, reply: 'READY', sidebarMore: 165 });
   const { envelope } = await run(context);
   assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
   assert.ok(names(context).includes('see-all'));
+  assert.ok(context.fake().seeAllLocked.every(Boolean), 'See all only while the run holds the app');
+});
+
+test('a row that hides behind See all while the app is free is looked for only once the run holds the app again', async () => {
+  const context = settled({ runningPolls: 6, reply: 'READY', sidebarMore: 165, sidebarMoreAfter: 2 });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  const locked = context.fake().seeAllLocked ?? [];
+  assert.ok(locked.length > 0, 'See all was pressed');
+  assert.ok(locked.every(Boolean), 'never with the app free');
 });
 

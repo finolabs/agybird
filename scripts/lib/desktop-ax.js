@@ -547,9 +547,12 @@ function chooseModelItem(models, wanted, effort) {
 }
 
 // Controls that spend money or change the plan: never pressed, whatever a
-// caller asks.
+// caller asks. Only a whole label matches, so a conversation title or a
+// project name that merely contains such a word ("Upgrade the lockfile",
+// "credits-api") is not one; sidebar rows and project items, whose labels are
+// those names, are not checked at all.
 function billingControl(label) {
-  return /Enable Overages|See Plans|Upgrade|Overage|Buy|Purchase|Subscribe|Credits/i.test(String(label || ''));
+  return /^\s*(?:Enable Overages?|See (?:All )?Plans|View Plans|Upgrade(?: (?:Plan|Now|Subscription|to \w+))?|(?:Buy|Purchase|Add|Get) (?:More )?Credits|Subscribe(?: Now)?|Manage Subscription)\s*$/i.test(String(label || ''));
 }
 
 // The banner the app shows in the conversation when the chosen model's quota
@@ -666,9 +669,11 @@ function find(nodes, role, prefix) {
   return nodes.find((node) => node.role === role && node.label.startsWith(prefix)) || null;
 }
 
-function press(node, what) {
+// `named`: a sidebar row or a project item, found by the name the run matched
+// itself, whose label is that title or project name.
+function press(node, what, named) {
   if (!node) throw new Error(`not_found: ${what}`);
-  if (billingControl(node.label)) throw new Error(`refused: ${what} is a billing control`);
+  if (!named && billingControl(node.label)) throw new Error(`refused: ${what} is a billing control`);
   if ($.AXUIElementPerformAction(node.element, $('AXPress')) !== 0) throw new Error(`press_failed: ${what}`);
 }
 
@@ -991,7 +996,7 @@ const COMMANDS = {
       press(picker.nodes[picker.picker.index], 'Select project');
       const field = settled(app, (nodes) => nodes[chooseProjectSearch(nodes)]);
       if ($.AXUIElementSetAttributeValue(field.element, $('AXValue'), $(project)) !== 0) throw new Error('set_failed: Search Projects');
-      press(settled(app, (nodes) => nodes[chooseProjectItem(nodes, project, staticText)]), `project ${project}`);
+      press(settled(app, (nodes) => nodes[chooseProjectItem(nodes, project, staticText)]), `project ${project}`, true);
       picker = settled(app, (nodes) => {
         const now = choosePicker(nodes, 'Select project');
         if (now.current !== project) throw new Error(`project_unchanged: the new conversation shows project ${now.current}`);
@@ -1142,7 +1147,7 @@ const COMMANDS = {
     const rows = sidebarState(nodes, name, project, staticText).rows;
     const row = rows[Number(n) || 0];
     if (!row) throw new Error(`not_found: sidebar row ${name}`);
-    press(nodes[row.index], 'sidebar row');
+    press(nodes[row.index], 'sidebar row', true);
     // The view switch lands asynchronously; the runner reads the window again
     // until it shows the row's conversation (each read of the tree takes about
     // a second on a large app, so none is made here).

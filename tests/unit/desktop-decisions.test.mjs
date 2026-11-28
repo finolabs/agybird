@@ -599,7 +599,9 @@ test('the Orchestrator item reads as its model and effort', () => {
 test('billing controls are named, the quota banner is read with its refresh, and See all is found in the sidebar', () => {
   const { billingControl, quotaBanner, seeAll } = loadAxDecisions();
   for (const label of ['Enable Overages', 'See Plans', 'Upgrade']) assert.equal(billingControl(label), true, label);
-  for (const label of ['Copy', 'Dismiss', 'Archive conversation']) assert.equal(billingControl(label), false, label);
+  for (const label of ['Buy Credits', 'Enable Overage', 'Upgrade Plan', 'Subscribe']) assert.equal(billingControl(label), true, label);
+  // Only a whole label: titles and project names that contain such a word are not billing controls.
+  for (const label of ['Copy', 'Dismiss', 'Archive conversation', 'Upgrade the lockfile', 'Fix credits rounding', 'credits-api', 'credits-api Project Settings', 'Subscribe to the webhook', 'Buy button test']) assert.equal(billingControl(label), false, label);
   const nodes = [
     { depth: 0, role: 'AXWindow', label: 'Antigravity' },
     { depth: 1, role: 'AXWebArea', label: 'Antigravity' },

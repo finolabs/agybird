@@ -67,7 +67,8 @@
 // recorded in `pressed`. A turn shows Cancel (⌃C) instead of Stop execution and
 // its reply as several groups.
 
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { loadAxDecisions } from '../../scripts/lib/desktop-bridge.mjs';
 
@@ -303,6 +304,8 @@ function openWithPicker(project) {
     pressed.push(`Search Projects = ${project}`);
     nodes = screenNodes(false);
     const item = decisions.chooseProjectItem(nodes, project);
+    // As press() in desktop-ax.js: a whole billing label is never pressed.
+    if (decisions.billingControl(nodes[item].label)) throw new Error(`refused: project ${project} is a billing control`);
     pressed.push(nodes[item].label);
     state.menuOpen = false;
     delete state.search;
@@ -470,7 +473,8 @@ function answer() {
         model: state.model,
         agent_error: state.sent && !running ? state.agentError ?? null : null,
         branch: state.branch ?? null,
-        quota_banner: state.quotaBanner ?? null,
+        // quotaBannerModels: models the app shows its quota banner for.
+        quota_banner: state.quotaBanner ?? (state.quotaBannerModels?.includes(state.model) ? { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } : null),
         project: shownProject(),
         location: shownLocation(),
         title: shownTitle,
@@ -628,8 +632,10 @@ function answer() {
       state.shownElsewhere = elsewhere;
       const missing = state.sidebarMissing || (state.sidebarMissingAfter !== undefined && state.sidebarReads.length > state.sidebarMissingAfter);
       if (state.sidebarUngrouped) return { grouped: false, statuses: [] };
-      // sidebarMore: the run's row hides behind "See all (N)" until it is pressed.
-      if (state.sidebarMore && !state.seeAll) return { grouped: true, statuses: [], more: state.sidebarMore };
+      // sidebarMore: the run's row hides behind "See all (N)" until it is
+      // pressed (sidebarMoreAfter: only once more than that many reads were made).
+      const hides = state.sidebarMoreAfter === undefined || state.sidebarReads.length > state.sidebarMoreAfter;
+      if (state.sidebarMore && !state.seeAll && hides) return { grouped: true, statuses: [], more: state.sidebarMore };
       // sidebarRows: statuses of other conversations, keyed "<name>|<project>".
       if (state.sidebarRows?.[`${args[0]}|${args[1]}`]) return { grouped: true, statuses: state.sidebarRows[`${args[0]}|${args[1]}`] };
       // The sidebar lists the conversation by its name, without " - <project> - Antigravity".
@@ -669,11 +675,15 @@ function answer() {
       return { ok: true };
     }
     case 'see-all':
+      // seeAllLocked: whether the app lock was held at each call.
+      (state.seeAllLocked ??= []).push(existsSync(join(process.env.AGYBIRD_STATE_DIR ?? '', 'desktop.lock')));
       if (!state.sidebarMore || state.seeAll) return { pressed: false };
       state.seeAll = true;
       return { pressed: true, hidden: state.sidebarMore };
     case 'open-row':
       if (state.openRowFails) return { error: 'not_found: sidebar row' };
+      // As press() in desktop-ax.js: a whole billing label is never pressed.
+      if (decisions.billingControl(args[0])) return { error: 'refused: sidebar row is a billing control' };
       (state.opened ??= 0);
       state.opened += 1;
       if (state.openRowLag > 0 && state.shownElsewhere) state.viewLag = state.openRowLag;

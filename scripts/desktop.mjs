@@ -1111,8 +1111,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       }
       if (side.grouped !== true) return { kind: 'ungrouped' };
       // The row may sit behind "See all (N)": show every row (the sidebar's
-      // view changes, nothing else) and read once more.
+      // view changes, nothing else) and read once more, only while the run
+      // holds the app. With the app free nothing is pressed: `hidden` decides
+      // nothing, counts as no miss, and the run takes the app back to look.
       if ((side.statuses ?? []).length === 0 && side.more > 0) {
+        if (detached) return { kind: 'hidden' };
         try {
           await bridge(['see-all']);
           side = await bridge(['sidebar-state', rowTitle(conversation, project), project]);
