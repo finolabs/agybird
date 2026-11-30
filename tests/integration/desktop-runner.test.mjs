@@ -1475,6 +1475,20 @@ test('older messages are loaded at most 8 times per conversation opened, and a r
   assert.ok(context.fake().olderPresses <= 16, `${context.fake().olderPresses} presses`);
 });
 
+test('the polls on screen share one budget of 8 Load older presses', async () => {
+  // The run never detaches (no settle), so every poll reads on screen; the
+  // run's own message never shows, so each of the three polls would press.
+  const context = setup({ stuck: true, olderHidden: 99 });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  const order = names(context);
+  const polls = order.slice(order.indexOf('send') + 1);
+  assert.ok(polls.filter((name) => name === 'snapshot').length >= 11, `three polls read the conversation: ${order.join(',')}`);
+  assert.equal(context.fake().olderPresses, 8, 'the polls pressed 8 times in all');
+  // Three reads without the run's own message end it with nothing pressed, Stop included.
+  assert.ok(!order.includes('stop'));
+});
+
 test('a cancel on screen loads older messages before it presses Stop in its own conversation', { skip: process.platform === 'win32' }, async () => {
   // Polls far apart, so the signal comes before any poll has loaded them.
   const context = setup({ stuck: true, olderHidden: 2 });

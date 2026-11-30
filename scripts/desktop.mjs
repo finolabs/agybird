@@ -588,11 +588,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // message may only lack the older messages the app has not loaded (it shows
   // the last 50 steps): they are loaded, up to LOAD_OLDER_MAX times, and the
   // conversation read again. Anything else is returned as read.
-  // `budget` is shared by the reads of one conversation, so it is pressed at
-  // most LOAD_OLDER_MAX times in all, and not again once all is shown.
-  const loadOwn = async (state, expectedTitle, via = bridge, limit = () => undefined, budget = { left: LOAD_OLDER_MAX }) => {
+  // `older` is the budget of the conversation as now shown: a fresh one each
+  // time it is opened from its row, shared by every read until the next open,
+  // so those reads press at most LOAD_OLDER_MAX times in all, and not again
+  // once all is shown. Stop passes LOAD_OLDER_MAX presses of its own.
+  let older = { left: LOAD_OLDER_MAX };
+  const loadOwn = async (state, expectedTitle, via = bridge, limit = () => undefined, budget = older) => {
     let shown = state;
-    while (budget.left > 0 && shown.truncated !== true && shown.title === expectedTitle && shown.own !== true) {
+    while (budget.left > 0 &&shown.truncated !== true && shown.title === expectedTitle && shown.own !== true) {
       budget.left -= 1;
       let loaded = null;
       try {
@@ -622,13 +625,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (statuses.length === 0) return false;
     for (let n = 0; n < statuses.length; n += 1) {
       await via(['open-row', name, projectName, String(n)], limit(PRESS_TIMEOUT_MS));
-      const budget = { left: LOAD_OLDER_MAX };
+      older = { left: LOAD_OLDER_MAX };
       // The view switches a moment after the press: read again while the
       // window still shows another title, up to OPEN_READS reads.
       // A namesake still on screen from the row before reads the same title
       // without the marker, so every read up to OPEN_READS is made.
       for (let read = 0; read < OPEN_READS; read += 1) {
-        const shown = await loadOwn(await via(['snapshot', marker], limit()), conversation, via, limit, budget);
+        const shown = await loadOwn(await via(['snapshot', marker], limit()), conversation, via, limit);
         if (shown.truncated !== true && shown.title === conversation && shown.own === true) return true;
         if (read + 1 === OPEN_READS) break;
         // In a cancel's grace `limit` bounds the wait; otherwise a cancel wakes it.
@@ -1413,7 +1416,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         return { timeoutMs: Math.min(cancelledAt !== null ? RESTORE_TIMEOUT_MS : 15_000, ms) };
       };
       try {
-        await loadOwn(await call(['snapshot', marker], left()), expected(), call, left);
+        await loadOwn(await call(['snapshot', marker], left()), expected(), call, left, { left: LOAD_OLDER_MAX });
       } catch {
         // Stop below still checks the run's own message itself.
       }
