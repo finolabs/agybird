@@ -4,6 +4,7 @@ All notable changes to Agybird are documented in this file.
 
 ## Unreleased
 
+- A desktop run whose turn ran past the 50 steps the app shows at once now presses the conversation's `Load older messages` (with the app behind) to find its own message, instead of failing to tell its conversation from another and keeping the app lock: when it opens its row, polls on screen, answers a resumed prompt, or presses Stop. A kept lock whose long conversation shows idle on screen is freed by the sidebar with nothing pressed.
 - A desktop run whose user took the front back before the paste landed now waits for them to be idle again, checks the new conversation and then the user once more right before the app comes forward, and pastes again (three tries) instead of ending `error` with `not_frontmost`.
 - A read-only task's prompt now tells Antigravity to read with its file tools and, when it must run a command, to run one plain command per call (no pipes, `;` or `&&`), so a single allow-rule can cover it.
 - `--help` on a companion command prints the options it takes; a job with no response text no longer renders as `null`.
