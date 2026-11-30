@@ -56,7 +56,8 @@
 // while the run waits after a lost front),
 // notListed (new-conversation finds no such project), olderRehide ({ after,
 // hidden }: once that many snapshots after send were made, the turn has grown
-// so that the run's own message needs `hidden` presses of Load older again).
+// so that the run's own message needs `hidden` presses of Load older again),
+// olderAfterAnswer (the presses it needs again once an answer is pressed).
 // Each call records the app in front as it starts in frontmostAtCalls.
 //
 // A version of 2.36.x shows the 2.36 layout: one New Conversation link in the
@@ -621,6 +622,7 @@ function answer() {
       }
       state.answered = option;
       if (option === '1') begin();
+      if (state.olderAfterAnswer > 0) state.olderHidden = state.olderAfterAnswer;
       if (state.answerThenCrash) {
         save();
         process.stderr.write('fake bridge crashed after the press\n');

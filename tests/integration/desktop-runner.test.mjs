@@ -1475,6 +1475,41 @@ test('older messages are loaded at most 8 times per conversation opened, and a r
   assert.ok(context.fake().olderPresses <= 16, `${context.fake().olderPresses} presses`);
 });
 
+test('each opening of the conversation from its row gets a fresh budget of 8 Load older presses', async () => {
+  // A resumed approval opens its row and needs all 8 presses; after the answer
+  // the run detaches, and its second opening needs 8 again.
+  const context = settled({ sent: true, project: 'ws', message: OWN, dialog: DIALOG, runningPolls: 3, reply: 'done', olderHidden: 8, olderAfterAnswer: 8 });
+  const { envelope } = await run(context, ['--resume-dialog', DIALOG.question, '--resume-title', TITLE, '--resume-marker', NONCE]);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.equal(envelope.response, 'done');
+  assert.equal(names(context).filter((name) => name === 'open-row').length, 2, 'two openings');
+  assert.equal(context.fake().olderPresses, 16, '8 in each opening');
+});
+
+test('a cancel after the polls have spent their 8 Load older presses still presses 8 before Stop', { skip: process.platform === 'win32' }, async () => {
+  // The first poll on screen spends all 8; the run's own message needs 8 more.
+  const context = setup({ stuck: true, olderHidden: 16 });
+  context.env.AGYBIRD_DESKTOP_POLL_MS = '1000';
+  context.env.AGYBIRD_DESKTOP_SETTLE_MS = '3600000';
+  const { child, done } = start(context);
+  while (!(context.fake().olderPresses >= 8)) await new Promise((resolve) => setTimeout(resolve, 20));
+  child.kill('SIGTERM');
+  const { envelope } = await done;
+  assert.equal(envelope.status, 'error');
+  assert.equal(context.fake().olderPresses, 16, '8 by the polls, 8 before Stop');
+  assert.equal(context.fake().stopped, true, envelope.warnings.join(' | '));
+});
+
+test('a resumed approval with no row to open shares one budget of 8 with the polls after it', async () => {
+  // The resume read presses 5; the turn later hides the message 4 presses
+  // back, and the polls have only the 3 left.
+  const context = setup({ sent: true, project: 'ws', message: OWN, dialog: DIALOG, runningPolls: 20, reply: 'done', sidebarUngrouped: true, olderHidden: 5, olderRehide: { after: 7, hidden: 4 } });
+  const { envelope } = await run(context, ['--resume-dialog', DIALOG.question, '--resume-title', TITLE, '--resume-marker', NONCE]);
+  assert.equal(envelope.status, 'error');
+  assert.ok(!names(context).includes('open-row'));
+  assert.equal(context.fake().olderPresses, 8, 'the resume read and the polls pressed 8 times in all');
+});
+
 test('a turn on a sidebar without status groups loads older messages again when they are hidden part-way through', async () => {
   // The first poll redraws without the run's message while every message is
   // loaded, so Load older finds nothing to press; later the turn has grown so
@@ -1490,9 +1525,10 @@ test('a turn on a sidebar without status groups loads older messages again when 
 });
 
 test('the polls on screen share one budget of 8 Load older presses', async () => {
-  // The run never detaches (no settle), so every poll reads on screen; the
-  // run's own message never shows, so each of the three polls would press.
+  // A settle longer than the run keeps it from detaching, so every poll reads
+  // on screen; the run's own message never shows, so each of the three polls would press.
   const context = setup({ stuck: true, olderHidden: 99 });
+  context.env.AGYBIRD_DESKTOP_SETTLE_MS = '3600000';
   const { envelope } = await run(context);
   assert.equal(envelope.status, 'error');
   const order = names(context);
