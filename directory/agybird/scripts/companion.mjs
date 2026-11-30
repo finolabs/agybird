@@ -30,7 +30,7 @@ import {
 import { renderJobTable, renderOutcome } from './lib/render.mjs';
 import { resolveAgyBinary } from './agybird.mjs';
 import { collectScope } from './lib/scope.mjs';
-import { chooseModel, coveringLimits, readQuota, TIERS } from './lib/quota.mjs';
+import { chooseModel, readQuota, TIERS } from './lib/quota.mjs';
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 export const RUNNER_PATH = join(SCRIPT_DIRECTORY, 'agybird.mjs');

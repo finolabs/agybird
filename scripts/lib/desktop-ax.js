@@ -1154,8 +1154,6 @@ const COMMANDS = {
     delay(0.3);
     return { ok: true, rows: rows.length };
   },
-  // Archives the one Idle sidebar row of `title` in `project`, with the app
-  // behind: the row leaves the sidebar, the conversation is kept (archived).
   // Shows every conversation in the sidebar ("See all (N)"), with the app
   // behind; { pressed: false } when nothing is hidden.
   'see-all'(app) {
@@ -1167,6 +1165,8 @@ const COMMANDS = {
     delay(0.6);
     return { pressed: true, hidden: more.hidden };
   },
+  // Archives the one Idle sidebar row of `title` in `project`, with the app
+  // behind: the row leaves the sidebar, the conversation is kept (archived).
   'archive-row'(app, name, project) {
     if (!name || !project) throw new Error('usage: archive-row <title> <project>');
     let nodes = tree(app);
