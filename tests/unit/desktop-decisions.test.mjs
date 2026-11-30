@@ -580,3 +580,19 @@ test('only the one Idle sidebar row of a title is archived', () => {
   assert.throws(() => archiveButton(Object.assign([...nodes], { truncated: true }), 'Other Task', 'agybird'), /truncated/);
   assert.throws(() => archiveButton([...nodes, ...spoofNodes()].filter((node) => node.label !== 'Archive conversation'), 'Other Task', 'agybird'), /not_found: Archive conversation/);
 });
+
+test('the Orchestrator item reads as its model and effort', () => {
+  const { modelMenu } = loadAxDecisions();
+  const nodes = [
+    { depth: 0, role: 'AXWindow', label: 'Antigravity' },
+    { depth: 1, role: 'AXWebArea', label: 'Antigravity' },
+    { depth: 2, role: 'AXMenuItem', label: 'Orchestrator Gemini 4 Neon High New' },
+    { depth: 3, role: 'AXStaticText', label: '', value: 'Orchestrator' },
+    { depth: 3, role: 'AXStaticText', label: '', value: 'Gemini 4 Neon High' },
+    { depth: 2, role: 'AXMenuItem', label: 'Claude Opus 5.5 Medium New' },
+    { depth: 3, role: 'AXStaticText', label: '', value: 'Claude Opus 5.5' },
+    { depth: 3, role: 'AXStaticText', label: '', value: 'Medium' },
+  ];
+  assert.deepEqual(JSON.parse(JSON.stringify(modelMenu(nodes).map(({ name, effort }) => [name, effort]))), [['Orchestrator Gemini 4 Neon', 'High'], ['Claude Opus 5.5', 'Medium']]);
+});
+

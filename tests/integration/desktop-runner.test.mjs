@@ -71,7 +71,7 @@ test('a read task runs in a new conversation of the workspace project and return
   assert.equal(envelope.status, 'success');
   assert.equal(envelope.response, 'READY');
   const { conversation_marker: marker, ...evidence } = envelope.evidence;
-  assert.deepEqual(evidence, { transport: 'desktop', app_version: '2.35.2', preset: 'Request Review', session_resumed: false, changed_files: [], project: 'ws', conversation_title: 'Fake Task - ws - Antigravity' });
+  assert.deepEqual(evidence, { transport: 'desktop', app_version: '2.35.2', preset: 'Request Review', session_resumed: false, changed_files: [], project: 'ws', model: 'Gemini 3.8 Flash Medium', conversation_title: 'Fake Task - ws - Antigravity' });
   assert.match(marker, /^[0-9a-f]{16}$/);
   const calls = context.fake().calls;
   assert.deepEqual(calls.find((call) => call[0] === 'new-conversation'), ['new-conversation', 'ws']);
@@ -558,7 +558,7 @@ test('a cancel during a slow restore after the paste leaves the prompt unsent in
 });
 
 test('options the desktop transport cannot honour are refused before the app is touched', async () => {
-  for (const args of [['--model', 'x'], ['--swarm', '--new-session'], ['--conversation', 'c1'], ['--effort', 'high']]) {
+  for (const args of [['--swarm', '--new-session'], ['--conversation', 'c1']]) {
     const context = setup();
     const { envelope } = await run(context, args);
     assert.equal(envelope.status, 'error', args[0]);
@@ -1536,3 +1536,78 @@ test('a read that redraws without the run\'s message decides nothing; three in a
   assert.ok(!names(gone).includes('copy-reply'));
 });
 
+// Models and thinking effort on the desktop transport.
+test('--model picks a model from the app menu before the paste and reports every model with its effort', async () => {
+  const context = setup({ runningPolls: 1, reply: 'READY' });
+  const { envelope } = await run(context, ['--model', 'claude-opus-5-5-medium']);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.equal(envelope.evidence.model, 'Claude Opus 5.5 Medium');
+  assert.equal(envelope.evidence.effort, 'Medium');
+  assert.equal(envelope.evidence.models.length, 4);
+  const order = names(context);
+  assert.ok(order.indexOf('choose-model') < order.indexOf('clipboard-set'));
+});
+
+test('an effort the app has not set, or a model it does not list, blocks with nothing pasted', async () => {
+  const effort = setup({ runningPolls: 1 });
+  const first = (await run(effort, ['--model', 'Claude Opus 5.5', '--effort', 'high'])).envelope;
+  assert.equal(first.evidence.blocked_reason, 'effort_mismatch');
+  assert.match(first.warnings.join(' '), /set to Medium/);
+  assert.ok(!names(effort).includes('clipboard-set'));
+  const unknown = setup({ runningPolls: 1 });
+  assert.equal((await run(unknown, ['--model', 'gemini-9-ultra'])).envelope.evidence.blocked_reason, 'model_not_listed');
+});
+
+test('--model presses the model menu only while the untitled new conversation is on screen', async () => {
+  const context = setup({ runningPolls: 1, reply: 'READY', titleBeforeSend: 'Other Chat - ws - Antigravity' });
+  const { envelope } = await run(context, ['--model', 'claude-opus-5-5-medium']);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /other_conversation/);
+  assert.notEqual(context.fake().model, 'Claude Opus 5.5 Medium', 'the other conversation keeps its model');
+  assert.ok(!names(context).includes('clipboard-set'));
+});
+
+const QUOTA_REPLY = 'Error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h9m12s. (Error ID: x)';
+
+test('a reply that is the app quota error alone, in a turn never seen running, ends model_quota_after_send', async () => {
+  const context = setup({ runningPolls: 0, reply: QUOTA_REPLY });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'blocked');
+  assert.equal(envelope.evidence.blocked_reason, 'model_quota_after_send');
+  assert.equal(envelope.evidence.quota_reset, '2h9m12s');
+  assert.equal(envelope.evidence.model, 'Gemini 3.8 Flash Medium');
+  assert.deepEqual(envelope.evidence.changed_files, []);
+});
+
+test('a real reply that quotes a quota error stays a reply', async () => {
+  const ran = setup({ runningPolls: 1, reply: QUOTA_REPLY });
+  assert.equal((await run(ran)).envelope.status, 'success');
+  const long = setup({ runningPolls: 0, reply: `${QUOTA_REPLY}\nThat error comes from the client's retry loop; see below.` });
+  assert.equal((await run(long)).envelope.status, 'success');
+});
+
+test('a quota error after Send reports what the turn changed, and read mode still catches a change', async () => {
+  const write = setup();
+  writeFileSync(write.env.AGYBIRD_FAKE_DESKTOP_STATE, JSON.stringify({ runningPolls: 1, agentError: 'Individual quota reached. Resets in 1h.', onSend: { path: join(write.cwd, 'half.txt'), content: 'x' } }));
+  const first = (await run(write, ['--mode', 'write'])).envelope;
+  assert.equal(first.evidence.blocked_reason, 'model_quota_after_send');
+  assert.deepEqual(first.evidence.changed_files, ['half.txt']);
+  const read = setup();
+  writeFileSync(read.env.AGYBIRD_FAKE_DESKTOP_STATE, JSON.stringify({ runningPolls: 1, agentError: 'Individual quota reached. Resets in 1h.', onSend: { path: join(read.cwd, 'half.txt'), content: 'x' } }));
+  const second = (await run(read)).envelope;
+  assert.equal(second.status, 'error');
+  assert.deepEqual(second.evidence.changed_files, ['half.txt']);
+  assert.match(second.warnings.join(' '), /read mode/);
+});
+
+test('an error the app shows in place of the reply ends the turn: a quota error is model_quota_after_send, another is an error', async () => {
+  const quota = setup({ runningPolls: 1, agentError: 'Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h41m45s.' });
+  const first = (await run(quota)).envelope;
+  assert.equal(first.evidence.blocked_reason, 'model_quota_after_send');
+  assert.equal(first.evidence.quota_reset, '4h41m45s');
+  assert.ok(!names(quota).includes('stop'), 'nothing runs, nothing to stop');
+  const other = setup({ runningPolls: 1, agentError: 'Something went wrong.' });
+  const second = (await run(other)).envelope;
+  assert.equal(second.status, 'error');
+  assert.match(second.warnings.join(' '), /answered the turn with an error: Something went wrong/);
+});

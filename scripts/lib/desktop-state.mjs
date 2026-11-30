@@ -22,9 +22,7 @@ export function refusedOption(options) {
   if (options.category === 'image') return 'image generation (--category image)';
   if (options.swarm) return '--swarm';
   if (options.grants.length > 0) return '--grant';
-  if (options.model !== undefined) return '--model';
   if (options.conversation !== undefined) return '--conversation';
-  if (options.effort !== undefined) return '--effort';
   if (options.agent !== undefined) return '--agent';
   if (options.sandbox) return '--sandbox';
   return null;

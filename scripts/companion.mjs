@@ -30,7 +30,7 @@ import {
 import { renderJobTable, renderOutcome } from './lib/render.mjs';
 import { resolveAgyBinary } from './agybird.mjs';
 import { collectScope } from './lib/scope.mjs';
-import { chooseModel, readQuota, TIERS } from './lib/quota.mjs';
+import { chooseModel, coveringLimits, readQuota, TIERS } from './lib/quota.mjs';
 // agybird:desktop-start
 import { processAlive, withJobLock } from './lib/jobs.mjs';
 import { assertTransportSupported, checkTransport, resolveTransport } from './lib/transport.mjs';
@@ -341,18 +341,40 @@ async function executeJob(directory, job, env) {
   }, CANCEL_POLL_MS);
   watch.unref();
   try {
-    const { envelope } = await runRunner({
+    const runOnce = (current) => runRunner({
       workspace: job.workspace,
-      request,
+      request: current,
       env,
       onSpawn: (child) => {
         runner = child;
+        runnerExited = false;
         child.once('exit', () => { runnerExited = true; });
         updateJob(directory, job.id, { runnerPid: child.pid });
         // A cancel that landed between the claim and this spawn is honoured now.
         stopIfCancelled();
       },
     });
+    let { envelope } = await runOnce(request);
+    // agybird:desktop-start
+    // A desktop run blocked `model_quota` (the app's quota banner, found
+    // before the paste) sent nothing: it runs once more on the app's model
+    // with the most quota left (Fio, 28/11/2026), read from agy's usage, never
+    // one of the same quota pool. A quota error after Send ends
+    // `model_quota_after_send` and is never run again: that turn may have
+    // done part of the task.
+    if (request.transport === 'desktop' && envelope?.status === 'blocked' && envelope.evidence?.blocked_reason === 'model_quota' && readJob(directory, job.id)?.status !== 'cancelled') {
+      const fallback = desktopFallbackModel(envelope.evidence, { cwd: job.workspace, env });
+      if (fallback) {
+        const args = [...request.runnerArgs];
+        const at = args.indexOf('--model');
+        if (at >= 0) args.splice(at, 2);
+        const at2 = args.indexOf('--effort');
+        if (at2 >= 0) args.splice(at2, 2);
+        const second = await runOnce({ ...request, runnerArgs: [...args, '--model', fallback] });
+        envelope = { ...second.envelope, warnings: [`${envelope.evidence.model ?? 'The model in use'} was out of quota in the Antigravity app; the task ran again on ${second.envelope?.evidence?.model ?? fallback}.`, ...(second.envelope?.warnings ?? [])] };
+      }
+    }
+    // agybird:desktop-end
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
     writeFileSync(renderedPath(directory, job.id), rendered, { mode: 0o600 });
@@ -509,9 +531,42 @@ function transportFor({ cwd, env = process.env, flag }) {
 }
 
 // The app runs its own model and reasoning settings; Agybird never changes them.
+// The app's model with the most quota left besides the one out of it, from
+// the models the run read in the app's menu and agy's usage report; null when
+// none is known to have quota, or the report cannot be read.
+const plainName = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+export function desktopFallbackModel(evidence, { cwd, env, quota } = {}) {
+  let report = quota;
+  try {
+    report ??= readQuota({ cwd, env, cacheFile: quotaCache(env), refresh: true });
+  } catch {
+    return null;
+  }
+  const slugOf = (name, effort) => report.models.find((model) => [plainName(name), plainName(`${name} ${effort ?? ''}`)].includes(plainName(model.slug)));
+  // The pool of the spent model, from its label as the app shows it.
+  const spentSlug = String(evidence.model ?? '').toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '');
+  const spentLimits = new Set(coveringLimits({ slug: spentSlug, name: String(evidence.model ?? '') }, report.limits).map((limit) => limit.label));
+  // The models the run read in the app's menu, else agy's own list (the
+  // runner matches a slug to the menu by its letters and digits).
+  const candidates = (evidence.models?.length ? evidence.models : report.models.map((model) => ({ name: model.slug, effort: null })))
+    .filter((model) => !plainName(evidence.model).startsWith(plainName(model.name)) && plainName(model.slug ?? `${model.name} ${model.effort ?? ''}`) !== plainName(evidence.model));
+  let best = null;
+  for (const model of candidates) {
+    const slug = slugOf(model.name, model.effort);
+    if (!slug) continue;
+    const covering = coveringLimits(slug, report.limits);
+    if (covering.some((limit) => spentLimits.has(limit.label))) continue;
+    const room = covering.length ? Math.min(...covering.map((limit) => limit.remaining)) : null;
+    if (room === 0 || room === null) continue;
+    if (!best || room > best.room) best = { name: model.effort ? `${model.name} ${model.effort}` : model.name, room };
+  }
+  return best?.name ?? null;
+}
+
+// An answer resumes a prompt in the app: no model can be chosen for it.
 function refuseDesktopOptions(options) {
   for (const [flag, value] of [['--model', options.model], ['--effort', options.effort]]) {
-    if (value !== undefined) throw new Error(`${flag} is not supported on the desktop transport: the app uses the model chosen in it. Drop ${flag}, or pass --via cli.`);
+    if (value !== undefined) throw new Error(`${flag} cannot be used to answer a prompt in the Antigravity app; the conversation keeps its model.`);
   }
 }
 
@@ -708,10 +763,12 @@ async function commandTask(argv, env) {
   if (transport === 'desktop') {
     if (approving && options.grantScope) throw new Error('--grant-scope does not apply to the desktop transport: an approval answers "Yes, allow this time" in the app, once.');
     if (options.grantScope) throw new Error('--grant-scope applies only with --approve.');
-    refuseDesktopOptions(options);
+    if (approving) refuseDesktopOptions(options);
     const category = approval.category ?? options.category ?? 'code';
     if (!['code', 'general'].includes(category)) throw new Error('--category must be code or general');
     const runnerArgs = [];
+    if (!approving && options.model !== undefined) runnerArgs.push('--model', options.model);
+    if (!approving && options.effort !== undefined) runnerArgs.push('--effort', options.effort);
     const store = storeFor(cwd, env);
     if (approval.question) {
       runnerArgs.push('--resume-dialog', approval.question, '--resume-title', approval.title, '--resume-marker', approval.marker, '--resume-ack', answerMark(store, approval.id, approval.index));
@@ -855,8 +912,8 @@ function reviewCommand(kind) {
     // agybird:desktop-start
     const { transport } = transportFor({ cwd, env, flag: options.via });
     if (transport === 'desktop') {
-      refuseDesktopOptions(options);
-      picked = { model: undefined, note: null };
+      // The app's model is used unless the caller names one.
+      picked = { model: options.model, note: null };
     }
     // agybird:desktop-end
     const { model, note } = picked ?? pickModel({ cwd, env, tier: 'standard', model: options.model });

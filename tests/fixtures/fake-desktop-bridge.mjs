@@ -143,6 +143,11 @@ function isStopNode(node) {
   return node.role === 'AXButton' && (node.label === 'Stop execution' || node.label.startsWith('Cancel ('));
 }
 
+// quotaModels: models whose turns the app answers with its quota error.
+function currentReply() {
+  return state.quotaModels?.includes(state.model) ? 'Error: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h2m3s.' : state.reply;
+}
+
 function title() {
   // shownElsewhere: another conversation on screen until a sidebar row is opened.
   if (state.shownElsewhere) return `${state.shownElsewhere} - ${state.project} - Antigravity`;
@@ -203,7 +208,7 @@ function controls() {
       { depth: 2, role: 'AXGroup', label: '' },
       { depth: 3, role: 'AXButton', label: 'Worked for 2s' },
       { depth: 2, role: 'AXGroup', label: '' },
-      { depth: 3, role: 'AXStaticText', label: '', value: String(state.reply ?? '') },
+      { depth: 3, role: 'AXStaticText', label: '', value: String(currentReply() ?? '') },
       { depth: 2, role: 'AXGroup', label: 'Response actions' },
       { depth: 3, role: 'AXButton', label: 'Copy' },
       { depth: 2, role: 'AXButton', label: 'Cancel (⌃C)' },
@@ -212,7 +217,7 @@ function controls() {
   return [
     { depth: 2, role: 'AXHeading', label: 'Agent said' },
     { depth: 2, role: 'AXGroup', label: '' },
-    { depth: 3, role: 'AXStaticText', label: '', value: String(state.reply ?? '') },
+    { depth: 3, role: 'AXStaticText', label: '', value: String(currentReply() ?? '') },
     { depth: 2, role: 'AXGroup', label: 'Response actions' },
     { depth: 3, role: 'AXButton', label: 'Copy' },
     { depth: 2, role: 'AXButton', label: 'Stop execution' },
@@ -457,11 +462,14 @@ function answer() {
       if (running && !state.stuck) state.runningPolls -= 1;
       let reply = null;
       if (lagging || dialog) reply = state.replyBeforeDialog ?? null;
-      else if (state.sent && !running) reply = state.reply;
+      else if (state.sent && !running) reply = currentReply();
+      // agentError: the app shows an error where the reply goes.
+      if (state.sent && !running && state.agentError) reply = null;
       return {
         labels: Object.fromEntries(LABELS.map((label) => [label, label !== state.missingLabel])),
         preset: running ? null : state.preset,
         model: state.model,
+        agent_error: state.sent && !running ? state.agentError ?? null : null,
         project: shownProject(),
         location: shownLocation(),
         title: shownTitle,
@@ -472,7 +480,30 @@ function answer() {
         ...(own === undefined ? {} : { own }),
       };
     }
+    // choose-model: the app's model menu (models: [{ name, effort }]).
+    case 'choose-model': {
+      const models = state.models ?? [{ name: 'Gemini 3.8 Flash', effort: 'Medium' }, { name: 'Gemini 4 Argon', effort: 'Medium' }, { name: 'Claude Opus 5.5', effort: 'Medium' }, { name: 'GPT-OSS 120B (Medium)', effort: null }];
+      // As desktop-ax.js: only while the untitled new conversation is on screen.
+      if (!args[0]) return { error: 'usage: the expected conversation title is required' };
+      if (title() !== args[0]) return { error: 'other_conversation' };
+      let chosen = null;
+      if (args[1] || args[2]) {
+        try {
+          chosen = decisions.chooseModelItem(models, args[1] || state.model, args[2]);
+        } catch (error) {
+          return { error: error.message };
+        }
+        state.model = chosen.effort ? `${chosen.name} ${chosen.effort}` : chosen.name;
+      }
+      return { ok: true, current: state.model, model: chosen?.name ?? null, effort: chosen?.effort ?? null, models };
+    }
     case 'new-conversation':
+      // A later run in the same fake app starts a fresh conversation.
+      if (state.sent) {
+        state.sent = false;
+        state.composer = null;
+        state.polled = 0;
+      }
       // notListed: the app does not list the project yet.
       if (state.notListed) return { error: `not_found: project ${args[0]}` };
       if (pickerLayout()) {
@@ -586,8 +617,8 @@ function answer() {
         return { error: error.message };
       }
       if (state.copyNoop) return { error: 'copy_unchanged' };
-      state.clipboard = state.reply;
-      return { ok: true, text: state.reply };
+      state.clipboard = currentReply();
+      return { ok: true, text: currentReply() };
     // The 2.36 sidebar row of the run's conversation, under its status. Each
     // read counts as a poll of a running task. sidebarUngrouped: no status
     // groups; sidebarLag: reads that still show In Progress after the turn
