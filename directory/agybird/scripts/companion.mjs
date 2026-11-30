@@ -75,6 +75,14 @@ export function splitArguments(argv) {
 }
 
 // Generic flag parser: `spec` maps a flag to 'flag', 'value' or 'list'.
+// `--help` (or `-h`) on any command prints the options that command takes.
+class HelpRequested extends Error {
+  constructor(spec) {
+    super('help');
+    this.options = Object.entries(spec).map(([flag, kind]) => (kind === 'flag' ? flag : `${flag} <${kind === 'list' ? 'value, repeatable' : 'value'}>`));
+  }
+}
+
 export function parseFlags(argv, spec) {
   const options = {};
   const positional = [];
@@ -84,6 +92,8 @@ export function parseFlags(argv, spec) {
       positional.push(...argv.slice(index + 1));
       break;
     }
+    // Only before the free text: `-h` inside a task's words is the task's.
+    if ((argument === '--help' || argument === '-h') && positional.length === 0) throw new HelpRequested(spec);
     if (!argument.startsWith('--')) {
       positional.push(argument);
       continue;
@@ -600,7 +610,7 @@ export function buildReviewRequest({ kind, scope, options, focus = '' }) {
   });
   // The runner's own state folder keeps grant locks and recovery shared with
   // tasks; --no-record keeps this run from replacing the task session.
-  const runnerArgs = ['--new-session', '--no-record', '--json-schema', REVIEW_SCHEMA_PATH];
+  const runnerArgs = ['--new-session', '--no-record', '--review', '--json-schema', REVIEW_SCHEMA_PATH];
   if (options.model) runnerArgs.push('--model', options.model);
   // A model picked from quota by the caller arrives as options.model too.
   if (options.effort) runnerArgs.push('--effort', options.effort);
@@ -784,7 +794,7 @@ async function stopGate(env) {
       FILES: fileList(scope.files),
       DIFF: escapeBlock(scope.diff, 'agybird_review_diff'),
     });
-    const runnerArgs = ['--new-session', '--no-record', '--json-schema', REVIEW_SCHEMA_PATH];
+    const runnerArgs = ['--new-session', '--no-record', '--review', '--json-schema', REVIEW_SCHEMA_PATH];
     if (model) runnerArgs.push('--model', model);
     const request = { category: 'code', mode: 'read', timeout: '8m', runnerArgs, prompt };
     // A deadline well inside the hook's own timeout: past it the job is cancelled,
@@ -834,7 +844,7 @@ async function stopGate(env) {
 }
 
 async function commandHook(argv, env) {
-  if (argv[0] !== 'stop') throw new Error('Usage: hook stop');
+  if (argv.length !== 1 || argv[0] !== 'stop') throw new Error('Usage: hook stop (run by the host on Stop; it takes no options)');
   await stopGate(env);
 }
 
@@ -871,6 +881,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   try {
     await handler(splitArguments(rest), env);
   } catch (error) {
+    if (error instanceof HelpRequested) {
+      process.stdout.write(`usage: companion.mjs ${command} [options]${['task', 'review', 'adversarial-review', 'image'].includes(command) ? ' [text]' : ''}\n${error.options.map((option) => `  ${option}`).join('\n')}\nSee the Agybird README for what each command does.\n`);
+      return;
+    }
     process.stderr.write(`agybird: ${error.message}\n`);
     process.exitCode = 1;
   }
