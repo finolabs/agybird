@@ -235,6 +235,40 @@ test('a retry check that fails leaves the front and the clipboard to the user', 
   assert.equal(context.fake().clipboard, 'user clipboard');
 });
 
+test('a model changed while the run waits to paste again ends the run with nothing pasted again', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userWhileAway: { model: 'Gemini 4 Argon Medium' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /model changed while the run waited \("Gemini 3\.8 Flash Medium" to "Gemini 4 Argon Medium"\)/);
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'no second paste');
+  assert.ok(!order.includes('choose-model') && !order.includes('send'));
+  assert.equal(context.fake().clipboard, 'user clipboard');
+});
+
+test('a branch changed while the run waits to paste again is refused as before the first paste', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userWhileAway: { branch: 'some-other-branch' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /would work on branch "some-other-branch"/);
+  assert.equal(envelope.evidence.branch, 'some-other-branch');
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'no second paste');
+  assert.ok(!order.includes('send'));
+});
+
+test('a quota banner shown while the run waits to paste again blocks model_quota before the paste', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userWhileAway: { quotaBanner: { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'blocked');
+  assert.equal(envelope.evidence.blocked_reason, 'model_quota');
+  assert.equal(envelope.evidence.quota_reset, '11/29/2026, 1:56:58 AM');
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'no second paste');
+  assert.ok(!order.includes('send'));
+  assert.equal(context.fake().clipboard, 'user clipboard');
+});
+
 test('a user who stays at the Mac after the retry\'s checks blocks the run when the shared wait runs out: no switch, no paste', async () => {
   const context = setup({ frontLostBeforePaste: 1, idleSeq: [60, 60, 60, 60, 60, 0.1] });
   context.env.AGYBIRD_DESKTOP_IDLE_WAIT_MS = '50';

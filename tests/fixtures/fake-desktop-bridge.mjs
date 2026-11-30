@@ -52,6 +52,8 @@
 // restoreFails (clipboard-restore answers ok false), frontFails (front leaves
 // the app behind), frontLostBeforePaste (another app is in front at the paste),
 // userAtChecks ({ clipboard, frontmost } the user sets during a paste retry's checks),
+// userWhileAway (state such as model, branch or quotaBanner the user changes
+// while the run waits after a lost front),
 // notListed (new-conversation finds no such project).
 // Each call records the app in front as it starts in frontmostAtCalls.
 //
@@ -538,6 +540,11 @@ function answer() {
       if (state.frontLostBeforePaste === true || state.frontLostBeforePaste > 0) {
         state.frontmost = 'com.example.other';
         if (typeof state.frontLostBeforePaste === 'number') state.frontLostBeforePaste -= 1;
+        // userWhileAway: state the user changes in the app while the run waits, once.
+        if (state.userWhileAway) {
+          Object.assign(state, state.userWhileAway);
+          delete state.userWhileAway;
+        }
       }
       if (state.frontmost !== 'com.google.antigravity') return { error: 'not_frontmost' };
       const value = state.paste ?? state.clipboard;

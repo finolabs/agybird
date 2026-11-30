@@ -1034,16 +1034,21 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       }
       // The conversation's branch must be the folder's: the agent works on
       // the branch the app shows, not necessarily the one checked out here.
-      evidence.branch = opened.branch ?? null;
-      const here = checkedOutBranch(options.cwd);
-      if (opened.branch && here && opened.branch !== here) throw new Error(`The new conversation would work on branch ${JSON.stringify(opened.branch)}, but ${options.cwd} has ${JSON.stringify(here)} checked out; nothing was pasted or sent. Check the project's branch in the app.`);
+      // Checked again, with the quota banner, before a retried paste.
+      const checkBranch = (shown) => {
+        evidence.branch = shown.branch ?? null;
+        const here = checkedOutBranch(options.cwd);
+        if (shown.branch && here && shown.branch !== here) throw new Error(`The new conversation would work on branch ${JSON.stringify(shown.branch)}, but ${options.cwd} has ${JSON.stringify(here)} checked out; nothing was pasted or sent. Check the project's branch in the app.`);
+      };
       // The app's banner says the chosen model's quota is spent: nothing is
       // pasted, and the caller can move to another model at once.
-      const afterModel = options.model !== undefined || options.effort !== undefined ? await bridge(['snapshot']) : opened;
-      if (afterModel.quota_banner) {
-        evidence.quota_reset = afterModel.quota_banner.refresh;
-        throw new Blocked('model_quota', `The Antigravity app says the quota of ${JSON.stringify(evidence.model ?? 'the chosen model')} is spent${afterModel.quota_banner.refresh ? ` (it refreshes on ${afterModel.quota_banner.refresh})` : ''}; nothing was pasted or sent. Run the task on another model (--model), or later.`);
-      }
+      const checkQuota = (shown) => {
+        if (!shown.quota_banner) return;
+        evidence.quota_reset = shown.quota_banner.refresh;
+        throw new Blocked('model_quota', `The Antigravity app says the quota of ${JSON.stringify(evidence.model ?? 'the chosen model')} is spent${shown.quota_banner.refresh ? ` (it refreshes on ${shown.quota_banner.refresh})` : ''}; nothing was pasted or sent. Run the task on another model (--model), or later.`);
+      };
+      checkBranch(opened);
+      checkQuota(options.model !== undefined || options.effort !== undefined ? await bridge(['snapshot']) : opened);
 
       // Paste, clear and Send act only while the app shows the untitled new
       // conversation. A user who took the front back before the paste lost
@@ -1073,11 +1078,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           await waitForIdleUser({ save: false });
           // Checked with the app still behind (the read back takes seconds):
           // the same untitled conversation, nothing running or asking in it,
-          // the same project, This Computer, the same preset and an empty input.
+          // the same project, This Computer, the same preset and model, the
+          // folder's branch, no quota banner and an empty input. A changed
+          // model is not chosen again: that would open the menu with the app
+          // in front while the user has the Mac.
           const reopened = await checkOpened();
           if (reopened.title !== UNTITLED) throw new Error(`The Antigravity app no longer shows the new conversation (it shows ${JSON.stringify(reopened.title)}); nothing was pasted or sent.`);
           if (reopened.running || reopened.dialog) throw new Error('The new conversation is already running or asking something; nothing was pasted or sent.');
           if (reopened.preset !== evidence.preset) throw new Error(`The app's permissions preset changed while the run waited (${JSON.stringify(evidence.preset)} to ${JSON.stringify(reopened.preset)}); nothing was pasted or sent.`);
+          if ((reopened.model ?? null) !== evidence.model) throw new Error(`The new conversation's model changed while the run waited (${JSON.stringify(evidence.model)} to ${JSON.stringify(reopened.model ?? null)}); nothing was pasted or sent.`);
+          checkBranch(reopened);
+          checkQuota(reopened);
           const typed = await bridge(['read-input', UNTITLED]);
           if (normalized(typed.value) !== '') throw new Error('The new conversation\'s input is no longer empty (was the app in use?); nothing was pasted or sent.');
           // Those checks take seconds, so the user is checked again right
