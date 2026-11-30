@@ -86,6 +86,18 @@ test('a model named on the desktop transport is chosen in the app, and a quota e
   assert.equal(sends() - before, 1, 'the task is sent once, not run again');
 });
 
+test('a quota banner found before the paste runs the task once more on a model with quota in another pool', async () => {
+  const context = workspace({ reply: 'hi', model: 'Gemini 3.8 Flash Medium', models: [{ name: 'Gemini 3.8 Flash', effort: 'Medium' }, { name: 'Claude Sonnet 5.5', effort: 'Medium' }], quotaBannerModels: ['Gemini 3.8 Flash Medium'] });
+  context.choose('desktop');
+  context.env.FAKE_AGY_USAGE = ['Gemini Models\tWeekly Limit Remaining\t0%\t2026-11-14T09:54:37Z', 'Claude and GPT models\tWeekly Limit Remaining\t90%\t2026-11-17T16:40:15Z'].join('\n') + '\n';
+  const swapped = json(await context.companion(['task', '--json', 'Say hi']));
+  assert.equal(swapped.envelope.status, 'success', JSON.stringify(swapped.envelope.warnings));
+  assert.equal(swapped.envelope.response, 'hi');
+  assert.equal(swapped.envelope.evidence.model, 'Claude Sonnet 5.5 Medium');
+  assert.match(swapped.envelope.warnings.join(' '), /out of quota .* ran again on Claude Sonnet 5.5 Medium/);
+  assert.equal(context.calls().filter((call) => call.startsWith('send ')).length, 1, 'only the second run sent');
+});
+
 test('a review on the desktop transport parses the findings block of the reply', async () => {
   const review = { verdict: 'approve', summary: 'Fine.', findings: [], next_steps: [] };
   const context = workspace({ reply: `Done.\n\`\`\`json\n${JSON.stringify(review)}\n\`\`\`` });

@@ -71,7 +71,7 @@ test('a read task runs in a new conversation of the workspace project and return
   assert.equal(envelope.status, 'success');
   assert.equal(envelope.response, 'READY');
   const { conversation_marker: marker, ...evidence } = envelope.evidence;
-  assert.deepEqual(evidence, { transport: 'desktop', app_version: '2.35.2', preset: 'Request Review', session_resumed: false, changed_files: [], project: 'ws', model: 'Gemini 3.8 Flash Medium', conversation_title: 'Fake Task - ws - Antigravity' });
+  assert.deepEqual(evidence, { transport: 'desktop', app_version: '2.35.2', preset: 'Request Review', session_resumed: false, changed_files: [], project: 'ws', model: 'Gemini 3.8 Flash Medium', branch: null, conversation_title: 'Fake Task - ws - Antigravity' });
   assert.match(marker, /^[0-9a-f]{16}$/);
   const calls = context.fake().calls;
   assert.deepEqual(calls.find((call) => call[0] === 'new-conversation'), ['new-conversation', 'ws']);
@@ -232,6 +232,40 @@ test('a retry check that fails leaves the front and the clipboard to the user', 
   assert.equal(order.filter((name) => name === 'paste-input').length, 1);
   assert.ok(!order.slice(order.indexOf('paste-input')).includes('restore'), 'the front was not moved');
   assert.equal(context.fake().frontmost, 'com.example.third');
+  assert.equal(context.fake().clipboard, 'user clipboard');
+});
+
+test('a model changed while the run waits to paste again ends the run with nothing pasted again', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userWhileAway: { model: 'Gemini 4 Argon Medium' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /model changed while the run waited \("Gemini 3\.8 Flash Medium" to "Gemini 4 Argon Medium"\)/);
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'no second paste');
+  assert.ok(!order.includes('choose-model') && !order.includes('send'));
+  assert.equal(context.fake().clipboard, 'user clipboard');
+});
+
+test('a branch changed while the run waits to paste again is refused as before the first paste', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userWhileAway: { branch: 'some-other-branch' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /would work on branch "some-other-branch"/);
+  assert.equal(envelope.evidence.branch, 'some-other-branch');
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'no second paste');
+  assert.ok(!order.includes('send'));
+});
+
+test('a quota banner shown while the run waits to paste again blocks model_quota before the paste', async () => {
+  const context = setup({ frontLostBeforePaste: 1, runningPolls: 1, reply: 'READY', userWhileAway: { quotaBanner: { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'blocked');
+  assert.equal(envelope.evidence.blocked_reason, 'model_quota');
+  assert.equal(envelope.evidence.quota_reset, '11/29/2026, 1:56:58 AM');
+  const order = names(context);
+  assert.equal(order.filter((name) => name === 'paste-input').length, 1, 'no second paste');
+  assert.ok(!order.includes('send'));
   assert.equal(context.fake().clipboard, 'user clipboard');
 });
 
@@ -1231,8 +1265,8 @@ test('on 2.36 a marker in a sidebar title neither follows a rename into another 
 
 // Runs that wait with the app free (docs/specs/desktop-sessions.md, B1–B5, C4).
 const sidebarReads = (context) => names(context).filter((name) => name === 'sidebar-state').length;
-const settled = (state) => {
-  const context = setup(state);
+const settled = (state, options) => {
+  const context = setup(state, options);
   context.env.AGYBIRD_DESKTOP_SETTLE_MS = '0';
   return context;
 };
@@ -1611,3 +1645,54 @@ test('an error the app shows in place of the reply ends the turn: a quota error 
   assert.equal(second.status, 'error');
   assert.match(second.warnings.join(' '), /answered the turn with an error: Something went wrong/);
 });
+
+// Guards from the controls research (2026-11-28).
+test('the app quota banner blocks model_quota before anything is pasted', async () => {
+  const context = setup({ runningPolls: 1, quotaBanner: { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.evidence.blocked_reason, 'model_quota');
+  assert.equal(envelope.evidence.quota_reset, '11/29/2026, 1:56:58 AM');
+  assert.ok(!names(context).includes('clipboard-set'));
+});
+
+test('a conversation on another branch than the folder has checked out is refused before the paste', async () => {
+  const context = setup({ runningPolls: 1, branch: 'some-other-branch' });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join(' '), /would work on branch "some-other-branch"/);
+  assert.ok(!names(context).includes('clipboard-set'));
+  const same = setup({ runningPolls: 1, reply: 'READY' });
+  const head = spawnSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: same.cwd, encoding: 'utf8' }).stdout.trim();
+  same.fake();
+  writeFileSync(same.env.AGYBIRD_FAKE_DESKTOP_STATE, JSON.stringify({ ...same.fake(), branch: head }));
+  const ok = await run(same);
+  assert.equal(ok.envelope.status, 'success', ok.envelope.warnings.join(' | '));
+  assert.equal(ok.envelope.evidence.branch, head);
+});
+
+test('a conversation titled "Upgrade the lockfile" in a project named credits-api is opened and read, not refused as billing', async () => {
+  const context = settled({ version: '2.36.0', runningPolls: 4, reply: 'READY', pickerCurrent: 'studio', pickerProjects: ['credits-api'], title: 'Upgrade the lockfile - credits-api - Antigravity' }, { project: 'credits-api' });
+  const { envelope } = await run(context, [], 'Upgrade the lockfile.');
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.equal(envelope.response, 'READY');
+  assert.ok(context.fake().pressed.includes('credits-api Project Settings'));
+  assert.ok(names(context).includes('open-row'));
+});
+
+test('a row behind See all is shown before it counts as missing', async () => {
+  const context = settled({ runningPolls: 4, reply: 'READY', sidebarMore: 165 });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.ok(names(context).includes('see-all'));
+  assert.ok(context.fake().seeAllLocked.every(Boolean), 'See all only while the run holds the app');
+});
+
+test('a row that hides behind See all while the app is free is looked for only once the run holds the app again', async () => {
+  const context = settled({ runningPolls: 6, reply: 'READY', sidebarMore: 165, sidebarMoreAfter: 2 });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  const locked = context.fake().seeAllLocked ?? [];
+  assert.ok(locked.length > 0, 'See all was pressed');
+  assert.ok(locked.every(Boolean), 'never with the app free');
+});
+
