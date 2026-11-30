@@ -4,6 +4,8 @@ All notable changes to Agybird are documented in this file.
 
 ## Unreleased
 
+## 0.4.9 - 2026-11-30
+
 - Desktop runs check, before the paste, that the new conversation's branch is the one checked out in the folder (`evidence.branch`) and that the app shows no quota-reached banner for the chosen model (`blocked: model_quota` with its refresh time); they never press a billing control (matched by its whole label, so a conversation title or project name that contains such a word is not one), and a sidebar row behind `See all (N)` is shown, only while the run holds the app, before it counts as missing (the `archive` command too).
 - The desktop transport chooses a model: `--model` picks it from the app's model menu, every run that opens the menu reports each model with its thinking effort (`evidence.models`), `--effort` must match the effort set in the app (`effort_mismatch` otherwise), a spent quota found before the paste ends `blocked: model_quota`, which the companion retries once on a model with quota in another pool, and a quota error after Send ends `blocked: model_quota_after_send` with the changed files, never retried. The model menu is pressed only while the untitled new conversation is on screen, and a menu left open ends the run.
 - A desktop run whose turn ran past the 50 steps the app shows at once now presses the conversation's `Load older messages` (with the app behind) to find its own message, instead of failing to tell its conversation from another and keeping the app lock: when it opens its row, polls on screen, answers a resumed prompt, or presses Stop. A kept lock whose long conversation shows idle on screen is freed by the sidebar with nothing pressed.
