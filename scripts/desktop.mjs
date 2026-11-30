@@ -1400,7 +1400,6 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const running = sent && !turnOver;
     let stopped = false;
     if (running) markApp();
-    // A run waiting with the app free takes it back, briefly, to press Stop.
     // A run waiting with the app free takes it back, briefly, to press Stop;
     // once it holds the lock again (even if opening the row failed), Stop is
     // tried in its own conversation only, checked by title and marker.
