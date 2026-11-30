@@ -1475,6 +1475,20 @@ test('older messages are loaded at most 8 times per conversation opened, and a r
   assert.ok(context.fake().olderPresses <= 16, `${context.fake().olderPresses} presses`);
 });
 
+test('a turn on a sidebar without status groups loads older messages again when they are hidden part-way through', async () => {
+  // The first poll redraws without the run's message while every message is
+  // loaded, so Load older finds nothing to press; later the turn has grown so
+  // that the message needs 2 presses again.
+  const context = settled({ runningPolls: 8, reply: 'READY', sidebarUngrouped: true, unmarkedReads: 1, olderRehide: { after: 3, hidden: 2 } });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  const order = names(context);
+  assert.ok(!order.includes('open-row'));
+  assert.ok(order.filter((name) => name === 'load-older').length >= 3, `one read found nothing to load, then two presses: ${order.join(',')}`);
+  assert.equal(context.fake().olderPresses, 2);
+  assertCleanedUp(context);
+});
+
 test('the polls on screen share one budget of 8 Load older presses', async () => {
   // The run never detaches (no settle), so every poll reads on screen; the
   // run's own message never shows, so each of the three polls would press.

@@ -591,8 +591,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // pressed before Send has bound the run's title (the untitled conversation).
   // `older` is the budget of the conversation as now shown: a fresh one each
   // time it is opened from its row, shared by every read until the next open,
-  // so those reads press at most LOAD_OLDER_MAX times in all, and not again
-  // once all is shown. Stop passes LOAD_OLDER_MAX presses of its own.
+  // so those reads press at most LOAD_OLDER_MAX times in all; a read that
+  // finds nothing to load costs none. A run on a sidebar without status groups
+  // never opens its row, so its whole turn shares one budget. Stop passes
+  // LOAD_OLDER_MAX presses of its own.
   let older = { left: LOAD_OLDER_MAX };
   const loadOwn = async (state, expectedTitle, via = bridge, limit = () => undefined, budget = older) => {
     let shown = state;
@@ -606,8 +608,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         // A failed call decides nothing; a later read may try again.
         break;
       }
-      // Every message is shown: nothing more to press in this conversation.
-      if (loaded?.pressed === false) budget.left = 0;
+      // Every message is shown now: this read ends, and nothing was pressed, so
+      // the budget stays for a later read whose message has dropped out again.
+      if (loaded?.pressed === false) budget.left += 1;
       if (loaded?.pressed !== true) break;
       shown = await via(['snapshot', marker], limit());
     }

@@ -4,7 +4,7 @@ All notable changes to Agybird are documented in this file.
 
 ## Unreleased
 
-- A desktop run presses `Load older messages` at most 8 times each time it opens its conversation from the sidebar row, shared by all of its polls until the next opening (before, each poll could press 8 times), and 8 more before Stop; it never presses it in the untitled conversation before Send has bound its title.
+- A desktop run presses `Load older messages` at most 8 times each time it opens its conversation from the sidebar row, shared by all of its reads until the next opening, and 8 in all for its reads on screen before any opening (a resumed approval's read included, and the whole turn on a sidebar without status groups); before, each poll and the resume read could press 8 times. A read that finds nothing to load uses none of them. Stop keeps 8 of its own, and the run never presses it in the untitled conversation before Send has bound its title.
 
 ## 0.4.9 - 2026-11-30
 
