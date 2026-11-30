@@ -252,20 +252,32 @@ test('a signal to a foreground desktop task gives the runner its grace to stop t
   const child = spawn(process.execPath, [COMPANION, 'task', '--via', 'desktop', '--json', 'Run forever'], { cwd: context.cwd, env: context.env, stdio: ['pipe', 'ignore', 'ignore'] });
   child.stdin.end();
   const exited = new Promise((done) => child.on('close', (code, signal) => done({ code, signal })));
-  await waitForCall(context, 'send');
-  // The send call is recorded as it starts; a signal before it lands would cut
-  // it off with nothing sent, so the signal comes once the app has the task.
-  for (let waited = 0; context.fake().sent !== true; waited += 50) {
-    assert.ok(waited < 15_000, 'the task was never sent');
+  // The signal waits until the runner has bound its conversation from Send's
+  // answer (marked on the lock): the fake reports `sent` before that answer
+  // reaches the runner, and a signal inside the Send call leaves the run no
+  // title to press Stop in.
+  const lock = join(context.env.AGYBIRD_STATE_DIR, 'desktop.lock');
+  const bound = () => {
+    try {
+      return JSON.parse(readFileSync(lock, 'utf8')).conversation === 'Fake Task - ws - Antigravity';
+    } catch {
+      return false;
+    }
+  };
+  for (let waited = 0; !bound(); waited += 50) {
+    assert.ok(waited < 15_000, 'the runner never bound its conversation');
     await new Promise((done) => setTimeout(done, 50));
   }
+  assert.equal(context.fake().sent, true);
+  assert.equal(context.fake().stopped, undefined, 'nothing stopped before the signal');
   child.kill('SIGTERM');
   const { code } = await exited;
   assert.equal(code, 143);
   assert.equal(context.fake().stopped, true);
+  assert.ok(context.calls().some((call) => call.startsWith('stop Fake Task - ws - Antigravity ')), 'Stop pressed in its own conversation');
   assert.equal(context.fake().clipboard, 'user clipboard');
   assert.equal(context.fake().frontmost, 'com.example.host');
-  assert.equal(existsSync(join(context.env.AGYBIRD_STATE_DIR, 'desktop.lock')), false);
+  assert.equal(existsSync(lock), false);
 });
 
 test('cancel waits long enough for a desktop runner to use its whole grace', () => {

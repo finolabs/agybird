@@ -30,8 +30,9 @@ import {
 import { renderJobTable, renderOutcome } from './lib/render.mjs';
 import { resolveAgyBinary } from './agybird.mjs';
 import { collectScope } from './lib/scope.mjs';
-import { chooseModel, coveringLimits, readQuota, TIERS } from './lib/quota.mjs';
+import { chooseModel, readQuota, TIERS } from './lib/quota.mjs';
 // agybird:desktop-start
+import { coveringLimits } from './lib/quota.mjs';
 import { processAlive, withJobLock } from './lib/jobs.mjs';
 import { assertTransportSupported, checkTransport, resolveTransport } from './lib/transport.mjs';
 // agybird:desktop-end
@@ -530,8 +531,9 @@ function transportFor({ cwd, env = process.env, flag }) {
   return resolveTransport({ flag, workspace: readConfig(cwd, env), global: readGlobalConfig(env) });
 }
 
-// The app runs its own model and reasoning settings; Agybird never changes them.
-// The app's model with the most quota left besides the one out of it, from
+// Agybird never changes the app's thinking effort, and changes its model only
+// when `--model` names one or for the one rerun after a quota banner, to this:
+// the app's model with the most quota left besides the one out of it, from
 // the models the run read in the app's menu and agy's usage report; null when
 // none is known to have quota, or the report cannot be read.
 const plainName = (text) => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
