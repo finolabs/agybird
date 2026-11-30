@@ -4,6 +4,8 @@ All notable changes to Agybird are documented in this file.
 
 ## Unreleased
 
+- A desktop run presses `Load older messages` at most 8 times each time it opens its conversation from the sidebar row, shared by all of its reads until the next opening, and 8 in all for its reads on screen before any opening (a resumed approval's read included, and the whole turn on a sidebar without status groups); before, each poll and the resume read could press 8 times. A read that finds nothing to load uses none of them. Stop keeps 8 of its own, and the run never presses it in the untitled conversation before Send has bound its title.
+
 ## 0.4.9 - 2026-11-30
 
 - Desktop runs check, before the paste, that the new conversation's branch is the one checked out in the folder (`evidence.branch`) and that the app shows no quota-reached banner for the chosen model (`blocked: model_quota` with its refresh time); they never press a billing control (matched by its whole label, so a conversation title or project name that contains such a word is not one), and a sidebar row behind `See all (N)` is shown, only while the run holds the app, before it counts as missing (the `archive` command too).

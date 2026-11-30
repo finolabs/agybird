@@ -54,7 +54,10 @@
 // userAtChecks ({ clipboard, frontmost } the user sets during a paste retry's checks),
 // userWhileAway (state such as model, branch or quotaBanner the user changes
 // while the run waits after a lost front),
-// notListed (new-conversation finds no such project).
+// notListed (new-conversation finds no such project), olderRehide ({ after,
+// hidden }: once that many snapshots after send were made, the turn has grown
+// so that the run's own message needs `hidden` presses of Load older again),
+// olderAfterAnswer (the presses it needs again once an answer is pressed).
 // Each call records the app in front as it starts in frontmostAtCalls.
 //
 // A version of 2.36.x shows the 2.36 layout: one New Conversation link in the
@@ -436,6 +439,10 @@ function answer() {
       }
       if (state.sent && state.failSnapshotAfterSend) return { error: 'snapshot_failed' };
       if (state.sent) state.polled = (state.polled ?? 0) + 1;
+      if (state.olderRehide && state.polled > state.olderRehide.after) {
+        state.olderHidden = state.olderRehide.hidden;
+        delete state.olderRehide;
+      }
       const cutRead = Boolean(state.truncatedIn?.includes('snapshot')) || (Boolean(state.sent) && state.truncatedPolls > 0);
       if (state.sent && state.truncatedPolls > 0) state.truncatedPolls -= 1;
       if (cutRead) return cutSnapshot(args[0]);
@@ -615,6 +622,7 @@ function answer() {
       }
       state.answered = option;
       if (option === '1') begin();
+      if (state.olderAfterAnswer > 0) state.olderHidden = state.olderAfterAnswer;
       if (state.answerThenCrash) {
         save();
         process.stderr.write('fake bridge crashed after the press\n');
