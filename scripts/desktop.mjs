@@ -587,7 +587,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // A read of the run's conversation that shows its title but not its own
   // message may only lack the older messages the app has not loaded (it shows
   // the last 50 steps): they are loaded, up to LOAD_OLDER_MAX times, and the
-  // conversation read again. Anything else is returned as read.
+  // conversation read again. Anything else is returned as read, and nothing is
+  // pressed before Send has bound the run's title (the untitled conversation).
   // `older` is the budget of the conversation as now shown: a fresh one each
   // time it is opened from its row, shared by every read until the next open,
   // so those reads press at most LOAD_OLDER_MAX times in all, and not again
@@ -595,7 +596,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let older = { left: LOAD_OLDER_MAX };
   const loadOwn = async (state, expectedTitle, via = bridge, limit = () => undefined, budget = older) => {
     let shown = state;
-    while (budget.left > 0 &&shown.truncated !== true && shown.title === expectedTitle && shown.own !== true) {
+    while (budget.left > 0 && expectedTitle !== UNTITLED && shown.truncated !== true && shown.title === expectedTitle && shown.own !== true) {
       budget.left -= 1;
       let loaded = null;
       try {

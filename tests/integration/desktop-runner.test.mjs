@@ -1489,6 +1489,22 @@ test('the polls on screen share one budget of 8 Load older presses', async () =>
   assert.ok(!order.includes('stop'));
 });
 
+test('a cancel that lands inside the Send call keeps the lock and presses nothing in the untitled conversation', { skip: process.platform === 'win32' }, async () => {
+  const context = setup({ stuck: true, delays: { send: 30_000 } });
+  const { child, done } = start(context);
+  while (!names(context).includes('send')) await new Promise((resolve) => setTimeout(resolve, 20));
+  child.kill('SIGTERM');
+  const { envelope } = await done;
+  assert.equal(envelope.status, 'error');
+  const order = names(context);
+  const after = order.slice(order.indexOf('send') + 1);
+  assert.ok(!after.includes('load-older'), `nothing loaded: ${after.join(', ')}`);
+  assert.notEqual(context.fake().stopped, true, 'Stop was not pressed');
+  assert.ok(envelope.warnings.some((warning) => /Stop could not be pressed/.test(warning)), envelope.warnings.join(' | '));
+  const kept = JSON.parse(readFileSync(lockFile(context), 'utf8'));
+  assert.equal(kept.app, true, 'the lock stays kept for the app');
+});
+
 test('a cancel on screen loads older messages before it presses Stop in its own conversation', { skip: process.platform === 'win32' }, async () => {
   // Polls far apart, so the signal comes before any poll has loaded them.
   const context = setup({ stuck: true, olderHidden: 2 });
