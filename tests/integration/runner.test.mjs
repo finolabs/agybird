@@ -259,6 +259,22 @@ test('ends in error and keeps the record when agy no longer has the recorded con
   assert.equal(readSession(cwd, fakeState), 'fake-conversation', '--new-session records its new conversation');
 });
 
+test('keeps a fresh session recorded while the resume of a gone conversation was running', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-replaced-'));
+  const path = writeSession(cwd, 'conversation-b', fakeState);
+  const newer = JSON.parse(readFileSync(path, 'utf8'));
+  writeSession(cwd, 'conversation-a', fakeState);
+  // The fake agy writes the newer record while the old run is in flight,
+  // then ends it with the missing-conversation result.
+  writeFileSync(join(cwd, 'fake-agy-record.json'), JSON.stringify({ path, record: newer }));
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd });
+  const envelope = parseSingleEnvelope(gone.stdout);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /\(conversation-a\) no longer exists in agy; rerun with --new-session/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-b', 'the newer record survives the old run');
+});
+
 test('records the conversation of the run that finishes last, a resumed one included', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-order-'));
   writeSession(cwd, 'conversation-a', fakeState);

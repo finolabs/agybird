@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,6 +41,12 @@ if (prompt === '/usage') {
 // agy 1.5.x: an unknown --conversation ends at once, exit 1, before any session.
 if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conversation')) {
   const id = process.argv[process.argv.indexOf('--conversation') + 1];
+  // Lets a test record a fresh session while this run is still going.
+  const hook = join(process.cwd(), 'fake-agy-record.json');
+  if (existsSync(hook)) {
+    const { path, record } = JSON.parse(readFileSync(hook, 'utf8'));
+    writeFileSync(path, JSON.stringify(record));
+  }
   const notice = `conversation "${id}" not found`;
   // A flat step event (no nested step object) before the exact stderr line.
   if (prompt.includes('FLAT_PLANNER')) emit({ event: 'step_update', conversation_id: id, step_index: 0, state: 'DONE', step_type: 'planner_response' });
