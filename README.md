@@ -174,7 +174,7 @@ The plugin also adds commands that run through `scripts/companion.mjs`. In Claud
 | `/agybird:status`, `/agybird:result`, `/agybird:cancel` | `$agybird-status`, `$agybird-result`, `$agybird-cancel` | List, show and stop jobs; review and rescue take `--background`. |
 | `/agybird:usage` | `$agybird-usage` | Quota per pool with local reset times, and the model each tier would use now. |
 | `/agybird:setup` | `$agybird-setup` | Checks `agy` and its sign-in, switches the review gate for one repository, and chooses the transport: the CLI (default) or the desktop app. |
-| `/agybird:image` | `$agybird-image` | Generates an image, or edits `--reference` images. |
+| `/agybird:image` | `$agybird-image` | Generates an image, or edits `--reference` images, resuming the repository's conversation unless `--fresh`. |
 
 Review and rescue pick their model from Antigravity's own quota report when you name none: the usable model of the tier with the most room. When that tier has no quota left, the command stops and shows the reset times instead of moving to a more expensive tier.
 

@@ -31,8 +31,28 @@ test('a task on a gone recorded conversation tells the user to rerun with --fres
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-c-ws-'));
   writeSession(cwd, 'conversation-q', env.AGYBIRD_STATE_DIR);
   const run = await runCompanion(['task', 'CASE_GONE_CONVERSATION please inspect'], { env, cwd });
-  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with/);
-  assert.match(run.stdout, /`?task --fresh`?/);
+  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with task --fresh to start a new one/);
+  assert.doesNotMatch(run.stdout, /--new-session|--via/);
+});
+
+test('an image on a gone recorded conversation tells the user to rerun with image --fresh', async () => {
+  const env = companionEnv();
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-c-ws-'));
+  writeSession(cwd, 'conversation-q', env.AGYBIRD_STATE_DIR);
+  const run = await runCompanion(['image', 'CASE_GONE_CONVERSATION a small blue bird'], { env, cwd });
+  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with image --fresh to start a new one/);
+  assert.doesNotMatch(run.stdout, /--new-session|task --fresh/);
+});
+
+test('image --fresh starts a new conversation through the runner', async () => {
+  const env = companionEnv();
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-c-ws-'));
+  writeSession(cwd, 'conversation-q', env.AGYBIRD_STATE_DIR);
+  const result = json(await runCompanion(['image', '--fresh', '--json', 'CASE_GONE_CONVERSATION a small blue bird'], { env, cwd }));
+  const store = readdirSync(env.AGYBIRD_JOBS_DIR).map((name) => join(env.AGYBIRD_JOBS_DIR, name))[0];
+  const record = JSON.parse(readFileSync(join(store, `${result.job.id}.json`), 'utf8'));
+  assert.ok(record.request.runnerArgs.includes('--new-session'));
+  assert.doesNotMatch(result.envelope.warnings.join('\n'), /no longer exists/);
 });
 
 test('status is empty for a workspace with no jobs', async () => {

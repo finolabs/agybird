@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
+import { writeSession } from '../../scripts/agybird.mjs';
 import { cancelWaitMs, DESKTOP_STOP_GRACE_MS } from '../../scripts/companion.mjs';
 import { companionEnv, runCompanion } from './helpers.mjs';
 
@@ -68,6 +69,24 @@ test('--via picks the transport for one call either way', async () => {
   assert.equal(json(await context.companion(['task', '--via', 'desktop', '--json', 'Say hi'])).envelope.evidence.transport, 'desktop');
   context.choose('desktop');
   assert.equal(json(await context.companion(['task', '--via', 'cli', '--json', 'Say hi'])).envelope.evidence.transport, undefined);
+});
+
+test('a --via cli task on a gone recorded conversation, desktop chosen, says to rerun with task --via cli --fresh', async () => {
+  const context = workspace();
+  context.choose('desktop');
+  writeSession(context.cwd, 'conversation-q', context.env.AGYBIRD_STATE_DIR);
+  const run = await context.companion(['task', '--via', 'cli', 'CASE_GONE_CONVERSATION please inspect']);
+  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with task --via cli --fresh to start a new one/);
+  assert.equal(context.fake().calls, undefined, 'the app was never touched');
+});
+
+test('an image on a gone recorded conversation, desktop chosen, says to rerun with image --fresh', async () => {
+  const context = workspace();
+  context.choose('desktop');
+  writeSession(context.cwd, 'conversation-q', context.env.AGYBIRD_STATE_DIR);
+  const run = await context.companion(['image', 'CASE_GONE_CONVERSATION a red square']);
+  assert.match(run.stdout, /rerun with image --fresh to start a new one/);
+  assert.doesNotMatch(run.stdout, /task --fresh|--via/);
 });
 
 test('a model named on the desktop transport is chosen in the app, and a quota error after Send is never run again', async () => {

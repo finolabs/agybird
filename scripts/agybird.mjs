@@ -1805,7 +1805,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // The record is left as it is: starting over is the user's call.
     if (gone) {
       const warning = fromRecord
-        ? `The conversation recorded for this workspace (${resumed}) no longer exists in agy; rerun with --new-session (task --fresh through the companion) to start a new one.`
+        ? `The conversation recorded for this workspace (${resumed}) no longer exists in agy; rerun with --new-session to start a new one.`
         : `The conversation ${resumed} passed with --conversation does not exist in agy.`;
       outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, warning] };
     }

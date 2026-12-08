@@ -378,6 +378,11 @@ async function executeJob(directory, job, env) {
       }
     }
     // agybird:desktop-end
+    // The runner's retry hint names its own flag; the user retries through
+    // the companion command, and transport, that ran the job.
+    if (request.freshRetry && Array.isArray(envelope?.warnings)) {
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => (warning.includes('no longer exists in agy; rerun with --new-session') ? warning.replace('rerun with --new-session', `rerun with ${request.freshRetry}`) : warning)) };
+    }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
     writeFileSync(renderedPath(directory, job.id), rendered, { mode: 0o600 });
@@ -836,7 +841,16 @@ async function commandTask(argv, env) {
   // agybird:image-end
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
-  const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text };
+  // The retry named in a missing-conversation warning keeps this command and transport.
+  let freshRetry = 'task --fresh';
+  // agybird:desktop-start
+  // On the CLI here although the app transport is configured: a plain retry would run in the app.
+  if (transportFor({ cwd, env }).transport === 'desktop') freshRetry = 'task --via cli --fresh';
+  // agybird:desktop-end
+  // agybird:image-start
+  if (category === 'image') freshRetry = 'image --fresh';
+  // agybird:image-end
+  const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text, freshRetry };
   finishTask(options, await launch({ cwd, kind: 'task', title: text.slice(0, 80), request, background: options.background, env, model }));
 }
 
@@ -1074,12 +1088,13 @@ async function commandSetup(argv, env) {
 
 // agybird:image-start
 async function commandImage(argv, env) {
-  const { options, positional } = parseFlags(argv, { ...COMMON, '--reference': 'list', '--background': 'flag', '--timeout': 'value' });
+  const { options, positional } = parseFlags(argv, { ...COMMON, '--reference': 'list', '--background': 'flag', '--fresh': 'flag', '--timeout': 'value' });
   const text = positional.join(' ').trim() || (await readStdin()).trim();
   if (!text) throw new Error('Describe the image to generate or the edit to make.');
   const runnerArgs = [];
+  if (options.fresh) runnerArgs.push('--new-session');
   for (const reference of options.reference ?? []) runnerArgs.push('--reference', resolve(reference));
-  const request = { category: 'image', mode: 'write', timeout: options.timeout ?? '10m', runnerArgs, prompt: text };
+  const request = { category: 'image', mode: 'write', timeout: options.timeout ?? '10m', runnerArgs, prompt: text, freshRetry: 'image --fresh' };
   const cwd = options.cwd ?? process.cwd();
   // agybird:desktop-start
   if (transportFor({ cwd, env }).transport === 'desktop') process.stderr.write('agybird: image work runs on the agy CLI; the desktop transport does not generate images.\n');
