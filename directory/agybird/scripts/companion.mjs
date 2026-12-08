@@ -570,8 +570,10 @@ async function commandTask(argv, env) {
   if (approval.conversation) runnerArgs.push('--conversation', approval.conversation);
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
-  // The retry named in a missing-conversation warning repeats this command.
-  let freshRetry = 'task --fresh';
+  // The retry named in a missing-conversation warning repeats this command,
+  // from the options it already took. An approval names its conversation,
+  // which has no fresh retry, so it gets none.
+  let freshRetry = approval.conversation ? undefined : 'task --fresh';
   const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text, freshRetry };
   finishTask(options, await launch({ cwd, kind: 'task', title: text.slice(0, 80), request, background: options.background, env, model }));
 }

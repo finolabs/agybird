@@ -842,11 +842,12 @@ async function commandTask(argv, env) {
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
   // The retry named in a missing-conversation warning repeats this command,
-  // from what it already chose; the transport is not resolved again. An
-  // approval names its conversation, which has no fresh retry, so it gets none.
+  // from the options it already took. An approval names its conversation,
+  // which has no fresh retry, so it gets none.
   let freshRetry = approval.conversation ? undefined : 'task --fresh';
   // agybird:desktop-start
-  // Put on the CLI with --via: the retry stays on the CLI the same way.
+  // Put on the CLI with --via: the retry stays on the CLI the same way, from
+  // the flag, without reading the configured transport again.
   if (freshRetry && options.via === 'cli') freshRetry = 'task --via cli --fresh';
   // agybird:desktop-end
   // agybird:image-start
