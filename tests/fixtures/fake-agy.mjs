@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,6 +41,12 @@ if (prompt === '/usage') {
 // agy 1.5.x: an unknown --conversation ends at once, exit 1, before any session.
 if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conversation')) {
   const id = process.argv[process.argv.indexOf('--conversation') + 1];
+  // Lets a test replace the session record while this run is still going.
+  const hook = join(process.cwd(), 'fake-agy-record.json');
+  if (existsSync(hook)) {
+    const { path, record } = JSON.parse(readFileSync(hook, 'utf8'));
+    writeFileSync(path, JSON.stringify(record));
+  }
   process.stdout.write(`${JSON.stringify({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `conversation "${id}" not found`, num_turns: 0, finished_reason: 'error' } })}\n`);
   process.stderr.write(`error: conversation "${id}" not found\n`);
   process.exit(1);
@@ -48,6 +54,26 @@ if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conver
 
 function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
+}
+
+// A run that only quotes the missing-conversation text: it succeeds, fails after
+// a turn, or fails with the text inside a longer line.
+if (prompt.includes('CASE_QUOTES_NOT_FOUND')) {
+  const id = process.argv[process.argv.indexOf('--conversation') + 1];
+  const notice = `conversation "${id}" not found`;
+  if (prompt.includes('SUBSTRING')) {
+    process.stderr.write(`log: the file says error: ${notice}\n`);
+    emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `tool failed: ${notice}`, num_turns: 0 } });
+    process.exit(1);
+  }
+  process.stderr.write(`error: ${notice}\n`);
+  if (prompt.includes('AFTER_TURN')) {
+    emit({ event: 'step_update', step_update: { conversation_id: id, step_index: 0, state: 'DONE', step_type: 'tool', tool_name: 'view_file' } });
+    emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: notice, num_turns: 1 } });
+    process.exit(1);
+  }
+  emit({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: `The log says: error: ${notice}`, num_turns: 1 } });
+  process.exit(0);
 }
 
 emit({ type: 'init', conversation_id: 'fake-conversation' });

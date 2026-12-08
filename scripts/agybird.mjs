@@ -342,30 +342,81 @@ function sessionPath(cwd, directory) {
   return join(directory, 'sessions', `${workspaceDigest(cwd)}.json`);
 }
 
-export function readSession(cwd, directory = STATE_DIRECTORY) {
-  const record = readJsonOrNull(sessionPath(cwd, directory));
+// Where one workspace's record lives. A run takes it once, so what it resumes,
+// writes and forgets is the same record even if `cwd` later resolves elsewhere.
+export function sessionRecord(cwd, directory = STATE_DIRECTORY) {
+  return { workspace: sessionKey(cwd), path: sessionPath(cwd, directory) };
+}
+
+export function readSession(cwd, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
+  const record = readJsonOrNull(session.path);
   // The workspace is stored alongside the id so a digest collision cannot hand
   // one workspace another's conversation.
-  if (record?.workspace !== sessionKey(cwd)) return null;
+  if (record?.workspace !== session.workspace) return null;
   const recorded = record?.conversation;
   return typeof recorded === 'string' && recorded !== '' ? recorded : null;
 }
 
-export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
-  const path = sessionPath(cwd, directory);
-  mkdirSync(dirname(path), { recursive: true });
-  writeJsonAtomically(path, { workspace: sessionKey(cwd), conversation: conversationId });
-  return path;
+const SESSION_LOCK_WAIT_MS = 2_000;
+const SESSION_LOCK_STALE_MS = 10_000;
+
+// Runs `action` while holding the record's lock file, so a compare-and-delete
+// cannot remove what another run wrote in between. A lock old enough to belong
+// to a killed run is taken over. Returns false, without running `action`, when
+// the lock stays held for the whole wait.
+function withSessionLock(path, action) {
+  const lock = `${path}.lock`;
+  const deadline = Date.now() + SESSION_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      closeSync(openSync(lock, 'wx'));
+      break;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
+    const held = statOrNull(lock);
+    if (held && Date.now() - held.mtimeMs > SESSION_LOCK_STALE_MS) rmSync(lock, { force: true });
+    else if (Date.now() >= deadline) return false;
+    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  try {
+    action();
+    return true;
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+// The record's path, or null when its lock could not be taken.
+export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
+  mkdirSync(dirname(session.path), { recursive: true });
+  const written = withSessionLock(session.path, () => {
+    writeJsonAtomically(session.path, { workspace: session.workspace, conversation: conversationId });
+  });
+  return written ? session.path : null;
 }
 
 // Removes the workspace's record only while it still names `conversationId`.
-export function forgetSession(cwd, conversationId, directory = STATE_DIRECTORY) {
-  if (readSession(cwd, directory) === conversationId) rmSync(sessionPath(cwd, directory), { force: true });
+// True only when it was removed.
+export function forgetSession(cwd, conversationId, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
+  mkdirSync(dirname(session.path), { recursive: true });
+  let removed = false;
+  withSessionLock(session.path, () => {
+    if (readSession(cwd, directory, session) !== conversationId) return;
+    rmSync(session.path, { force: true });
+    removed = true;
+  });
+  return removed;
 }
 
-function conversationGone(parsed, stderr, conversationId) {
+// agy's startup failure for a conversation it does not have: a non-zero exit, no
+// turn, and its message as the whole error or a whole stderr line. The same text
+// quoted by a task that ran does not count.
+function conversationGone(parsed, { exitCode, stderr }, conversationId) {
+  if (exitCode === 0 || parsed.sawTurnActivity || (parsed.numTurns ?? 0) !== 0) return false;
   const notice = `conversation "${conversationId}" not found`;
-  return String(stderr ?? '').includes(notice) || String(parsed.error ?? '').includes(notice);
+  return parsed.error === notice
+    || String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
 }
 
 // Through a temporary file and a rename, so an interrupted write can never leave
@@ -664,10 +715,10 @@ export function recoverAbandonedGrants(directory = STATE_DIRECTORY, isRunning = 
 
 // Explicit beats implicit: a caller naming a conversation, or asking for a new
 // one, always overrides what the runner has recorded.
-export function resolveSession(options, directory = STATE_DIRECTORY) {
+export function resolveSession(options, directory = STATE_DIRECTORY, session = undefined) {
   if (options.conversation !== undefined) return options.conversation;
   if (options.newSession) return null;
-  return readSession(options.cwd, directory);
+  return readSession(options.cwd, directory, session);
 }
 
 // agy 1.4.2 matches a project `command(...)` allow-rule literally unless its
@@ -902,6 +953,8 @@ export function createStreamParser() {
     agyStatus: null,
     finishedReason: null,
     error: null,
+    numTurns: null,
+    sawTurnActivity: false,
   };
 
   function processLine(line) {
@@ -935,6 +988,7 @@ export function createStreamParser() {
 
     const toolUpdate = normalizeToolEvent(event);
     if (toolUpdate) mergeToolCall(state.toolCalls, toolUpdate);
+    if (toolUpdate || stepUpdate || event.step) state.sawTurnActivity = true;
 
     const subagents = normalizeSubagentInfo(event);
     const subagentStepDone = COMPLETED_STATUS.includes(toolUpdate?.status);
@@ -952,6 +1006,7 @@ export function createStreamParser() {
         terminal.is_error ? 'error' : 'success',
       ));
       state.finishedReason = firstDefined(terminal.finished_reason, null);
+      state.numTurns = firstDefined(terminal.num_turns, null);
       state.structuredOutput = firstDefined(terminal.structured_output, terminal.structuredOutput, state.structuredOutput);
       state.response = firstDefined(
         state.structuredOutput,
@@ -1720,7 +1775,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const recovered = recoverAbandonedGrants(stateDirectory);
 
     const fromRecord = options.conversation === undefined;
-    const resumed = resolveSession(options, stateDirectory);
+    const session = sessionRecord(options.cwd, stateDirectory);
+    const resumed = resolveSession(options, stateDirectory, session);
     if (resumed !== null) {
       options.conversation = resumed;
     }
@@ -1770,9 +1826,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const parser = createStreamParser();
     parser.push(execution.stdout);
     const parsed = parser.finish();
-    if (parsed.conversationId && !options.noRecord) {
-      writeSession(options.cwd, parsed.conversationId, stateDirectory);
-    }
+    // agy 1.5.x ends at once, exit 1, when the resumed conversation no longer
+    // exists (deleted, or `agy conversations clean`); before, it started a new
+    // one. Its result still names that conversation, so it is never recorded.
+    const gone = resumed !== null && conversationGone(parsed, execution, resumed);
+    const unrecorded = !gone && parsed.conversationId && !options.noRecord
+      && writeSession(options.cwd, parsed.conversationId, stateDirectory, session) === null;
     let outcome = classifyOutcome({
       parsed,
       exitCode: execution.exitCode,
@@ -1781,13 +1840,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       options,
     });
 
-    // agy 1.5.x ends at once, exit 1, when the resumed conversation no longer
-    // exists (deleted, or `agy conversations clean`); before, it started a new
-    // one. A recorded one is forgotten so the next run does not fail the same way;
-    // one the caller named is theirs to change.
-    if (fromRecord && resumed !== null && conversationGone(parsed, execution.stderr, resumed)) {
-      forgetSession(options.cwd, resumed, stateDirectory);
-      outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `The conversation recorded for this workspace (${resumed}) no longer exists in agy; the record is cleared, so the next run starts a new conversation.`] };
+    if (unrecorded) {
+      outcome = { ...outcome, warnings: [...outcome.warnings, `Conversation ${parsed.conversationId} was not recorded for this workspace because another run holds its record; pass --conversation to resume it.`] };
+    }
+    // A recorded conversation agy no longer has is forgotten so the next run does
+    // not fail the same way; one the caller named is theirs to change.
+    if (gone && fromRecord) {
+      const cleared = forgetSession(options.cwd, resumed, stateDirectory, session);
+      const result = cleared
+        ? 'the record is cleared, so the next run starts a new conversation.'
+        : 'the record was not cleared (another run replaced or holds it); pass --new-session if the next run fails the same way.';
+      outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `The conversation recorded for this workspace (${resumed}) no longer exists in agy; ${result}`] };
     }
     if (execution.timedOut) {
       outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `agy timed out and was stopped ${killGrace(options.timeout)}ms after the ${options.timeout} print timeout`] };

@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 
 import {
+  forgetSession,
   parseArgs,
   readSession,
   resolveSession,
+  sessionRecord,
   validateRequest,
   writeSession,
 } from '../../scripts/agybird.mjs';
@@ -154,6 +156,50 @@ test('treats a symlinked workspace as the same session as its real path', () => 
   } finally {
     rmSync(directory, { recursive: true, force: true });
     rmSync(real, { recursive: true, force: true });
+  }
+});
+
+test('writes and forgets a record only under its lock, and takes over a stale one', () => {
+  const directory = temporaryDirectory();
+  const workspace = temporaryDirectory();
+  try {
+    const path = writeSession(workspace, 'conv-1', directory);
+    const lock = `${path}.lock`;
+    writeFileSync(lock, '');
+    assert.equal(writeSession(workspace, 'conv-2', directory), null, 'a held lock refuses the write');
+    assert.equal(forgetSession(workspace, 'conv-1', directory), false, 'a held lock refuses the delete');
+    assert.equal(readSession(workspace, directory), 'conv-1');
+
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    assert.equal(forgetSession(workspace, 'conv-other', directory), false, 'another id is never forgotten');
+    assert.equal(forgetSession(workspace, 'conv-1', directory), true);
+    assert.deepEqual(readdirSync(join(directory, 'sessions')), [], 'neither record nor lock is left');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('keeps writing to the record pinned at resume when the workspace path then resolves elsewhere', () => {
+  const directory = temporaryDirectory();
+  const first = temporaryDirectory();
+  const second = temporaryDirectory();
+  const link = join(temporaryDirectory(), 'alias');
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  try {
+    symlinkSync(first, link, type);
+    const record = sessionRecord(link, directory);
+    rmSync(link, { recursive: true, force: true });
+    symlinkSync(second, link, type);
+    writeSession(link, 'conv-1', directory, record);
+    assert.equal(readSession(first, directory), 'conv-1');
+    assert.equal(readSession(second, directory), null);
+    assert.equal(forgetSession(link, 'conv-1', directory, record), true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(first, { recursive: true, force: true });
+    rmSync(second, { recursive: true, force: true });
   }
 });
 

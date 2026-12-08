@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { readSession, writeSession } from '../../scripts/agybird.mjs';
+
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(testDirectory, '..', '..');
 const runnerPath = join(projectRoot, 'scripts', 'agybird.mjs');
@@ -262,6 +264,52 @@ test('keeps an explicit --conversation the caller named, even when agy has none'
 
   const next = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd });
   assert.equal(parseSingleEnvelope(next.stdout).evidence.session_resumed, true, 'the workspace record is untouched');
+});
+
+test('keeps a newer record written while the resume of a gone conversation was running', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-replaced-'));
+  const path = writeSession(cwd, 'conversation-b', fakeState);
+  const newer = JSON.parse(readFileSync(path, 'utf8'));
+  writeSession(cwd, 'conversation-a', fakeState);
+  writeFileSync(join(cwd, 'fake-agy-record.json'), JSON.stringify({ path, record: newer }));
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd });
+  const envelope = parseSingleEnvelope(gone.stdout);
+  assert.equal(envelope.status, 'error');
+  assert.equal(readSession(cwd, fakeState), 'conversation-b');
+  assert.match(envelope.warnings.join('\n'), /no longer exists.*record was not cleared/i);
+  assert.doesNotMatch(envelope.warnings.join('\n'), /record is cleared/i);
+});
+
+test('leaves the record exactly as it was when an explicit --conversation is gone', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-named-'));
+  writeSession(cwd, 'conversation-y', fakeState);
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd, extraArgs: ['--conversation', 'conversation-x'] });
+  assert.equal(parseSingleEnvelope(gone.stdout).status, 'error');
+  assert.equal(readSession(cwd, fakeState), 'conversation-y');
+});
+
+test('keeps the record and status of a successful run that quotes the not-found text', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-quotes-'));
+  writeSession(cwd, 'conversation-q', fakeState);
+
+  const result = await runRunner({ prompt: 'CASE_QUOTES_NOT_FOUND', cwd });
+  const envelope = parseSingleEnvelope(result.stdout);
+  assert.equal(envelope.status, 'success');
+  assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-q');
+});
+
+test('does not clear the record for a failure after a turn, or one that only contains the text', async () => {
+  for (const prompt of ['CASE_QUOTES_NOT_FOUND AFTER_TURN', 'CASE_QUOTES_NOT_FOUND SUBSTRING']) {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-quotes-failed-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+
+    const envelope = parseSingleEnvelope((await runRunner({ prompt, cwd })).stdout);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/, prompt);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q', prompt);
+  }
 });
 
 test('refuses a grant when no session was ever recorded for the workspace', async () => {
