@@ -234,6 +234,25 @@ test('a dialog, Stop, Copy or reply outside the verified conversation is refused
   assert.equal(running(bareOwn), false);
 });
 
+test('a 2.38 error after a worked-for step is the agent error, not an empty reply', () => {
+  const { agentError, reply } = loadAxDecisions();
+  // 2.38: `Agent said`, a `Worked for 5s` step group, then the Error button, then Response actions.
+  const nodes = bare(TITLE,
+    node(2, 'AXHeading', 'You said'),
+    node(3, 'AXStaticText', '', `Explain README.md.\n${MARK}`),
+    node(2, 'AXHeading', 'Agent said'),
+    node(3, 'AXStaticText', '', 'Agent said'),
+    node(2, 'AXGroup'),
+    node(3, 'AXButton', 'Worked for 5s'),
+    node(2, 'AXButton', 'Error Third-party quota reached. Resets in 4h16m1s.'),
+    node(3, 'AXStaticText', '', 'Error'),
+    node(2, 'AXGroup', 'Response actions'),
+    node(3, 'AXButton', 'Copy'),
+  );
+  assert.equal(agentError(nodes), 'Third-party quota reached. Resets in 4h16m1s.');
+  assert.equal(reply(nodes), null, 'an error in place of the reply is no reply');
+});
+
 test('a single conversation pane still yields its dialog, Stop, Copy and reply, all inside it', () => {
   const nodes = bare(TITLE, pane(`Explain README.md.\n${MARK}`, { dialog: 'Allow running ls?' }));
   const start = nodes.findIndex((entry) => entry.role === 'AXWebArea' && entry.label === TITLE);

@@ -311,6 +311,7 @@ function reply(nodes, read) {
   const depth = nodes[heading].depth;
   const start = subtreeEnd(nodes, heading);
   if (start >= nodes.length || nodes[start].depth !== depth || nodes[start].role !== 'AXGroup') return null;
+  if (errorButton(nodes) >= 0) return null;
   const end = replyEnd(nodes, heading, nodes.length);
   const lines = [];
   for (let index = start; index < end; index += 1) {
@@ -322,14 +323,25 @@ function reply(nodes, read) {
 // The error the app shows in place of the last reply (2.36 draws it as a
 // button "Error <text>" right under `Agent said`, such as a quota error), or
 // null when the last reply is a reply.
+// 2.38 puts step groups (`Worked for 5s`) between the heading and the button.
 function agentError(nodes) {
+  const button = errorButton(nodes);
+  return button < 0 ? null : nodes[button].label.replace(/^Error\s*/, '').trim() || 'Error';
+}
+
+// The index of the last reply's `Error <text>` button, the first control at the
+// heading's depth after its step groups; -1 without one.
+function errorButton(nodes) {
   const headings = withinConversation(nodes, (node) => node.role === 'AXHeading' && node.label === 'Agent said', 'Agent said');
-  if (headings.length === 0) return null;
+  if (headings.length === 0) return -1;
   const heading = headings[headings.length - 1];
-  const start = subtreeEnd(nodes, heading);
-  const node = nodes[start];
-  if (!node || node.depth !== nodes[heading].depth || node.role !== 'AXButton' || !/^Error\b/.test(node.label)) return null;
-  return node.label.replace(/^Error\s*/, '').trim() || 'Error';
+  const depth = nodes[heading].depth;
+  for (let at = subtreeEnd(nodes, heading); at < nodes.length && nodes[at].depth === depth; at = subtreeEnd(nodes, at)) {
+    const node = nodes[at];
+    if (node.role === 'AXButton' && /^Error\b/.test(node.label)) return at;
+    if (node.role !== 'AXGroup' || node.label === 'Response actions') return -1;
+  }
+  return -1;
 }
 
 // How a new conversation opens. 2.35 lists each project in the sidebar, its

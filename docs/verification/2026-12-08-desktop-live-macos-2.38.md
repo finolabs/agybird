@@ -35,13 +35,18 @@ In every run the clipboard and the app in front before the run were restored, an
 
 1. A sidebar in which no row names its project now counts as ungrouped, so the run keeps its conversation on screen under the lock and decides the turn by on-screen polling, as before 2.36. On 2.38 desktop runs therefore no longer go in parallel: a second run waits for the lock.
 2. `TESTED_VERSION` covers 2.38.x.
+3. An error after Send (here `Third-party quota reached`, the Claude and GPT pool's five-hour limit) is drawn as an `Error <text>` button after a `Worked for 5s` step group, not right under `Agent said`. The run read an empty reply, took the app's Copy text and ended `success` with the error as its response. The error is now found after the step groups, and a read-only snapshot of that conversation returns it as `agent_error` with no reply; the `Baseline model quota reached` banner is read as on 2.36.
 
 ## Observed, not changed
 
 - As on 2.36, the reply the app's Copy button writes includes its tool-step lines (`Analyzed <file>`) before the answer.
 - A caller reported `not_found: New Conversation` on 2.38 earlier the same day; in every view read here the link was present. A view without the sidebar (collapsed with `Toggle Sidebar`) would show none; the run fails closed there with nothing pasted.
 
+## Local servers
+
+Three runs asked the agent to read a server on this Mac. Its browser MCP could not connect; a `curl` it ran got `Direct IP access is not allowed` for `127.0.0.1:38917` and `Port 38917 not allowed for HTTP` for `localhost:38917`, and the server logged no request. A fourth run, on port 3000, ended in the quota error above.
+
 ## Not checked live
 
 - Parallel desktop runs, `archive` and `archive-finished` on 2.38: both need sidebar rows matched to a project, which 2.38 does not show. Archiving finds no row and archives nothing.
-- Cancelling a running 2.38 task, a permission prompt and its approval, an agent question, a model or effort change, and a quota banner on 2.38.
+- Cancelling a running 2.38 task, a permission prompt and its approval, an agent question and a model or effort change on 2.38; the quota banner and error were read only from a snapshot, not from a run that ended `blocked`.
