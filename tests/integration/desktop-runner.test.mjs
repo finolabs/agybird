@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
-import { acquireLock } from '../../scripts/desktop.mjs';
+import { acquireLock, runRecordPath } from '../../scripts/desktop.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RUNNER = join(ROOT, 'scripts', 'desktop.mjs');
@@ -852,6 +852,32 @@ test('an ended run\'s record is retired before the takeover guard, without follo
   assert.deepEqual(readdirSync(runsDir).sort(), ['linked.json', 'pipe.json']);
   assert.equal(readFileSync(outside, 'utf8'), matching);
   assert.equal(existsSync(`${path}.takeover`), false);
+});
+
+test('retiring an ended run\'s record never removes the record a resumed run with the same marker wrote meanwhile', () => {
+  for (const deadName of ['feedface.json', null]) {
+    const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
+    const path = join(directory, 'desktop.lock');
+    const runsDir = join(directory, 'desktop-runs');
+    mkdirSync(runsDir);
+    const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
+    writeFileSync(path, JSON.stringify(kept));
+    // An earlier version named a record by its marker alone; this one names each invocation's own.
+    const dead = deadName ? join(runsDir, deadName) : runRecordPath(runsDir, kept.marker, kept.pid);
+    writeFileSync(dead, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker }));
+    let resumed = null;
+    // Retirement has read the dead record; the resumed run writes its own before it goes on.
+    const retire = () => {
+      if (resumed) return;
+      resumed = runRecordPath(runsDir, kept.marker);
+      writeFileSync(resumed, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: process.pid, marker: kept.marker }));
+    };
+    acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { retire } });
+    assert.ok(resumed, 'the retirement read the dead record');
+    assert.notEqual(resumed, dead);
+    assert.deepEqual(readdirSync(runsDir), [basename(resumed)]);
+    assert.equal(JSON.parse(readFileSync(resumed, 'utf8')).pid, process.pid);
+  }
 });
 
 test('the lock is never written through a file planted at its temporary name', { skip: process.platform === 'win32' }, () => {

@@ -95,10 +95,18 @@ function rowTitle(windowTitle, project) {
   return windowTitle.endsWith(suffix) ? windowTitle.slice(0, -suffix.length) : windowTitle;
 }
 
-// Run records: one file per run between its start and its result, named by
-// its marker: { pid, marker, project, title, expiresAt, app }. `app` is set
-// from Send on: the app may run the task whatever becomes of the run. Written
-// whole (a temporary file renamed into place), so no reader sees a part.
+// Run records: one file per run between its start and its result: { pid,
+// marker, project, title, expiresAt, app }. `app` is set from Send on: the app
+// may run the task whatever becomes of the run. Written whole (a temporary file
+// renamed into place), so no reader sees a part. Each runner invocation names
+// its own file (its marker, pid and random hex), so a resumed run, which
+// reuses its conversation's marker, never writes where an ended run's record
+// is being retired. Records are found by content, never by name; an earlier
+// version's `<marker>.json` is read and retired the same way.
+export function runRecordPath(runsDir, marker, pid = process.pid) {
+  return join(runsDir, `${marker}-${pid}-${randomBytes(4).toString('hex')}.json`);
+}
+
 function writeRecord(path, value) {
   const temporary = `${path}.${process.pid}.tmp`;
   rmSync(temporary, { force: true });
@@ -209,7 +217,8 @@ function takeGuard(guard) {
 // with its pid and marker, of a run no longer alive. Such a record belongs to a
 // dead run, so this needs no lock. Only regular files are read: a link is not
 // followed and a FIFO or device is not opened for reading.
-function retireEndedRecords(runsDir, ended) {
+// `hooks.retire` runs after a matching record was read, before it is removed (tests only).
+function retireEndedRecords(runsDir, ended, hooks = {}) {
   let entries = [];
   try {
     entries = readdirSync(runsDir).filter((entry) => entry.endsWith('.json'));
@@ -229,7 +238,10 @@ function retireEndedRecords(runsDir, ended) {
     } finally {
       if (fd !== null) closeSync(fd);
     }
-    if (record?.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) rmSync(recordPath, { force: true });
+    if (record?.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) {
+      hooks.retire?.(recordPath);
+      rmSync(recordPath, { force: true });
+    }
   }
 }
 
@@ -239,7 +251,8 @@ function retireEndedRecords(runsDir, ended) {
 // is taken by the link alone; a stale lock is removed only by the run holding
 // the takeover guard, after it reads the lock again under the guard. No run can
 // then remove a lock another run has just taken, so at most one run holds it.
-// `hooks.stale` runs once a run holds the guard over a stale lock (tests only).
+// `hooks.stale` runs once a run holds the guard over a stale lock, and
+// `hooks.retire` as retireEndedRecords says (tests only).
 // `ended` is an app lock the caller saw the app to be done with; taking it
 // over also removes that run's record from `runsDir`, before the guard is
 // taken, so the guarded section stays short (re-read, recheck, remove, link).
@@ -272,7 +285,7 @@ export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, en
     if (lockHeld(path, holder, ended)) break;
     // The evidence that frees a kept app lock also shows its run's turn
     // ended: its record goes first, so no stop after the takeover strands it.
-    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended);
+    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended, hooks);
     if (!takeGuard(guard)) break;
     try {
       hooks.stale?.();
@@ -968,7 +981,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (resolved.created) evidence.project_created = true;
     projectName = project;
     mkdirSync(runsDir, { recursive: true, mode: 0o700 });
-    runRecord = join(runsDir, `${marker}.json`);
+    runRecord = runRecordPath(runsDir, marker);
     writeOwnRecord(false);
     const before = workTree(options.cwd);
     // The reply already on screen when the turn starts; a resumed conversation has one.
