@@ -404,14 +404,16 @@ export function forgetSession(cwd, conversationId, directory = STATE_DIRECTORY, 
   return removed;
 }
 
-// agy's startup failure for a conversation it does not have: a non-zero exit, no
-// turn, and its message as the whole error or a whole stderr line. The same text
-// quoted by a task that ran does not count.
-function conversationGone(parsed, { exitCode, stderr }, conversationId) {
-  if (exitCode === 0 || parsed.sawTurnActivity || (parsed.numTurns ?? 0) !== 0) return false;
+// Only a complete startup failure can show that a conversation is gone.
+// Use stderr for older streams that have no structured terminal result.
+function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, conversationId) {
+  if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity
+    || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
   const notice = `conversation "${conversationId}" not found`;
-  return parsed.error === notice
-    || String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
+  if (parsed.sawTerminalResult) {
+    return parsed.agyStatus === 'ERROR' && parsed.error === notice && parsed.numTurns === 0;
+  }
+  return String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
 }
 
 // Through a temporary file and a rename, so an interrupted write can never leave
@@ -1022,11 +1024,8 @@ export function createStreamParser() {
         state.response,
       );
       state.usage = firstDefined(terminal.usage, terminal.stats, state.usage);
-      const rawError = firstDefined(terminal.error, event.error);
-      const extractedError = extractStreamError(rawError);
-      if (extractedError !== null) {
-        state.error = extractedError;
-      }
+      // Keep the error, status and turn count from the same terminal result.
+      state.error = extractStreamError(firstDefined(terminal.error, event.error));
       if (Array.isArray(terminal.denied_actions)) {
         state.deniedActions = normalizeDeniedActions(terminal.denied_actions);
       }

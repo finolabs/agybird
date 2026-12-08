@@ -47,8 +47,28 @@ if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conver
     const { path, record } = JSON.parse(readFileSync(hook, 'utf8'));
     writeFileSync(path, JSON.stringify(record));
   }
-  process.stdout.write(`${JSON.stringify({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `conversation "${id}" not found`, num_turns: 0, finished_reason: 'error' } })}\n`);
-  process.stderr.write(`error: conversation "${id}" not found\n`);
+  const notice = `conversation "${id}" not found`;
+  process.stderr.write(`error: ${notice}\n`);
+  if (prompt.includes('HANG')) {
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+  } else if (prompt.includes('OVERFLOW')) {
+    await new Promise((resolve) => process.stderr.write('x'.repeat(16 * 1024 * 1024), resolve));
+  } else if (!prompt.includes('STDERR_ONLY')) {
+    const multiple = prompt.includes('MULTIPLE_RESULTS');
+    if (multiple) {
+      emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', error: notice, num_turns: 1 } });
+    }
+    emit({
+      event: 'result',
+      result: {
+        conversation_id: id,
+        status: prompt.includes('SUCCESS_RESULT') ? 'SUCCESS' : 'ERROR',
+        ...(multiple ? {} : { error: prompt.includes('DIFFERENT_ERROR') ? 'other failure' : notice }),
+        ...(prompt.includes('MISSING_TURNS') ? {} : { num_turns: 0 }),
+        finished_reason: prompt.includes('PRINT_TIMEOUT') ? 'print_timeout' : 'error',
+      },
+    });
+  }
   process.exit(1);
 }
 

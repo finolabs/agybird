@@ -312,6 +312,33 @@ test('does not clear the record for a failure after a turn, or one that only con
   }
 });
 
+test('uses an exact stderr line when there is no terminal result', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-stderr-'));
+  writeSession(cwd, 'conversation-q', fakeState);
+  const result = await runRunner({ prompt: 'CASE_GONE_CONVERSATION STDERR_ONLY', cwd });
+  assert.match(parseSingleEnvelope(result.stdout).warnings.join('\n'), /record is cleared/);
+  assert.equal(readSession(cwd, fakeState), null);
+});
+
+for (const scenario of ['SUCCESS_RESULT', 'DIFFERENT_ERROR', 'MISSING_TURNS', 'MULTIPLE_RESULTS', 'PRINT_TIMEOUT', 'HANG', 'OVERFLOW']) {
+  test(`keeps the recorded conversation despite the exact not-found stderr line (${scenario})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    const result = await runRunner({
+      prompt: `CASE_GONE_CONVERSATION ${scenario}`,
+      cwd,
+      timeout: scenario === 'HANG' ? '50ms' : '5s',
+    });
+    const envelope = parseSingleEnvelope(result.stdout);
+    assert.equal(envelope.evidence.agy_exit_code, 1);
+    if (scenario === 'SUCCESS_RESULT') assert.equal(envelope.evidence.agy_status, 'SUCCESS');
+    if (scenario === 'HANG') assert.match(envelope.warnings.join('\n'), /timed out and was stopped/);
+    if (scenario === 'OVERFLOW') assert.match(envelope.warnings.join('\n'), /output exceeded the 16 MiB limit/);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
 test('refuses a grant when no session was ever recorded for the workspace', async () => {
   const result = await runRunner({ extraArgs: ['--grant', 'command(git status)'] });
   const envelope = parseSingleEnvelope(result.stdout);
