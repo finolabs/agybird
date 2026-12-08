@@ -560,6 +560,24 @@ test('a 2.38 sidebar, whose rows show no project, leaves the turn to on-screen p
   assert.equal(shown.rows.length, 0);
 });
 
+test('status headings with no visible row, collapsed or empty, stay a grouped sidebar', () => {
+  const { sidebarState } = loadAxDecisions();
+  const nodes = [
+    { depth: 0, role: 'AXWindow', label: 'Antigravity' },
+    { depth: 16, role: 'AXGroup', label: 'Sidebar' },
+    // A navigation link above the conversation list is not a conversation row.
+    { depth: 24, role: 'AXGroup', label: '' },
+    { depth: 27, role: 'AXLink', label: 'New Conversation' },
+    { depth: 28, role: 'AXStaticText', label: '', value: 'New Conversation' },
+    { depth: 25, role: 'AXHeading', label: 'Conversations' },
+    { depth: 27, role: 'AXHeading', label: 'Unread' },
+    { depth: 27, role: 'AXHeading', label: 'Idle' },
+  ];
+  const shown = sidebarState(nodes, 'Code Review', 'agybird');
+  assert.equal(shown.grouped, true, 'no row shows that the sidebar lacks project names');
+  assert.equal(shown.rows.length, 0);
+});
+
 test('only the one Sidebar group is read: conversation text shaped like a row or a heading is not', () => {
   const { sidebarRows, sidebarState } = loadAxDecisions();
   const spoofed = sidebarState([...sidebarNodes(), ...spoofNodes()], 'Code Review', 'agybird');

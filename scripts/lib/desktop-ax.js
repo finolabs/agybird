@@ -467,17 +467,38 @@ function sidebarRows(nodes, read) {
   return rows;
 }
 
+const GROUP_HEADINGS = SIDEBAR_STATUSES.concat('Unread');
+// Whether the sidebar shows a conversation row with its title text alone: a
+// link under a status or `… Conversations` heading, so a navigation link above
+// the list is not one.
+function titleOnlyRow(nodes, range, read) {
+  const textOf = read || readNode;
+  let listed = false;
+  for (let index = range.start; index < range.end; index += 1) {
+    const node = nodes[index];
+    if (node.role === 'AXHeading' && (GROUP_HEADINGS.indexOf(node.label) >= 0 || /Conversations$/.test(node.label))) listed = true;
+    if (!listed || node.role !== 'AXLink' || !node.label) continue;
+    const row = parentOf(nodes, index);
+    if (row < range.start) continue;
+    const texts = [];
+    for (let at = row + 1; at < subtreeEnd(nodes, row); at += 1) if (nodes[at].role === 'AXStaticText') texts.push(String(textOf(nodes[at])).trim());
+    if (texts.length === 1 && texts[0] === node.label) return true;
+  }
+  return false;
+}
+
 // The sidebar rows of `title` in `project`, with whether the read showed any
 // status heading in the sidebar at all (a sidebar grouped some other way, or
 // no single sidebar, shows none). 2.38 shows each row's title alone, so no
-// row can be matched to a project: a sidebar where no row names its project
-// counts as ungrouped, and on-screen polling decides the turn.
+// row can be matched to a project: a sidebar with such a row and none that
+// names a project counts as ungrouped, and on-screen polling decides the turn.
+// Headings with no visible row (collapsed or empty) say nothing either way.
 function sidebarState(nodes, title, project, read) {
   const range = sidebarRange(nodes);
   let grouped = false;
-  if (range) for (let at = range.start; at < range.end; at += 1) if (nodes[at].role === 'AXHeading' && SIDEBAR_STATUSES.indexOf(nodes[at].label) >= 0) grouped = true;
+  if (range) for (let at = range.start; at < range.end; at += 1) if (nodes[at].role === 'AXHeading' && GROUP_HEADINGS.indexOf(nodes[at].label) >= 0) grouped = true;
   const all = sidebarRows(nodes, read);
-  if (all.length === 0) grouped = false;
+  if (grouped && all.length === 0 && titleOnlyRow(nodes, range, read)) grouped = false;
   const rows = all.filter((row) => row.title === title && row.project === project);
   return { grouped, rows };
 }
