@@ -308,18 +308,20 @@ function sessionKey(cwd) {
 // read, merged and rewritten, so two runs finishing at the same moment could
 // drop each other's entry, and a single unreadable file cost every workspace its
 // session. Separate files make both impossible: a run only ever touches its own.
-function workspaceDigest(cwd) {
-  return createHash('sha256').update(sessionKey(cwd)).digest('hex').slice(0, 32);
+function workspaceDigest(workspace) {
+  return createHash('sha256').update(workspace).digest('hex').slice(0, 32);
 }
 
-function sessionPath(cwd, directory) {
-  return join(directory, 'sessions', `${workspaceDigest(cwd)}.json`);
-}
-
-// Where one workspace's record lives. A run takes it once, so what it resumes,
-// writes and forgets is the same record even if `cwd` later resolves elsewhere.
+// Pin the record and its lock together, even if the workspace path later
+// resolves elsewhere.
 export function sessionRecord(cwd, directory = STATE_DIRECTORY) {
-  return { workspace: sessionKey(cwd), path: sessionPath(cwd, directory) };
+  const workspace = sessionKey(cwd);
+  const digest = workspaceDigest(workspace);
+  return {
+    workspace,
+    path: join(directory, 'sessions', `${digest}.json`),
+    lockFolder: join(directory, 'session-locks', digest),
+  };
 }
 
 export function readSession(cwd, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
@@ -332,39 +334,32 @@ export function readSession(cwd, directory = STATE_DIRECTORY, session = sessionR
 }
 
 const SESSION_LOCK_WAIT_MS = 2_000;
-const SESSION_LOCK_STALE_MS = 10_000;
 
-// Runs `action` while holding the record's lock file, so a compare-and-delete
-// cannot remove what another run wrote in between. A lock old enough to belong
-// to a killed run is taken over. Returns false, without running `action`, when
-// the lock stays held for the whole wait.
-function withSessionLock(path, action) {
-  const lock = `${path}.lock`;
+// Serializes writes with compare-and-delete. Waits briefly for a live holder
+// to release, and never takes over from a live or unknown owner.
+function withSessionLock(folder, action) {
   const deadline = Date.now() + SESSION_LOCK_WAIT_MS;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
   for (;;) {
-    try {
-      closeSync(openSync(lock, 'wx'));
-      break;
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
+    const lock = acquireGenerationLock(folder, { pid: process.pid }, processIsRunning);
+    if (lock) {
+      try {
+        action();
+        return true;
+      } finally {
+        releaseGenerationLock(lock);
+      }
     }
-    const held = statOrNull(lock);
-    if (held && Date.now() - held.mtimeMs > SESSION_LOCK_STALE_MS) rmSync(lock, { force: true });
-    else if (Date.now() >= deadline) return false;
-    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-  }
-  try {
-    action();
-    return true;
-  } finally {
-    rmSync(lock, { force: true });
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    Atomics.wait(wait, 0, 0, Math.min(20, remaining));
   }
 }
 
 // The record's path, or null when its lock could not be taken.
 export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
   mkdirSync(dirname(session.path), { recursive: true });
-  const written = withSessionLock(session.path, () => {
+  const written = withSessionLock(session.lockFolder, () => {
     writeJsonAtomically(session.path, { workspace: session.workspace, conversation: conversationId });
   });
   return written ? session.path : null;
@@ -375,7 +370,7 @@ export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY, s
 export function forgetSession(cwd, conversationId, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
   mkdirSync(dirname(session.path), { recursive: true });
   let removed = false;
-  withSessionLock(session.path, () => {
+  withSessionLock(session.lockFolder, () => {
     if (readSession(cwd, directory, session) !== conversationId) return;
     rmSync(session.path, { force: true });
     removed = true;
@@ -434,21 +429,19 @@ export function clearGrantJournal(path) {
 // and cannot be deleted afterwards, because a conversation stays bound to its
 // project for good. Excluding the other conversation for the length of the grant
 // leaves nothing behind instead.
-// The lock is a series of generations, <n>.json in one folder per workspace;
-// the highest generation is the lock. A run takes it by publishing the next
-// generation, which only one run can do, so a lock is never deleted to be taken:
-// a dead holder is simply superseded. Earlier versions used one file per
-// workspace, which still counts as generation 0.
+// A live grant in the earlier single-file layout still counts as held.
 function grantLockFolder(cwd, directory) {
-  return join(directory, 'grant-locks', workspaceDigest(cwd));
+  return join(directory, 'grant-locks', workspaceDigest(sessionKey(cwd)));
 }
 
 function legacyGrantLockPath(cwd, directory) {
-  return join(directory, 'grant-locks', `${workspaceDigest(cwd)}.json`);
+  return join(directory, 'grant-locks', `${workspaceDigest(sessionKey(cwd))}.json`);
 }
 
-function currentGrantLock(cwd, directory) {
-  const folder = grantLockFolder(cwd, directory);
+// Both locks use numbered files in a per-workspace folder. The highest
+// generation is the lock. A dead holder is superseded by publishing the next
+// generation exclusively, not by deleting the current one.
+function currentGenerationLock(folder) {
   let generation = -1;
   try {
     for (const name of readdirSync(folder)) {
@@ -500,8 +493,8 @@ function publishExclusive(path, content) {
   return true;
 }
 
-// A lock that cannot be read is treated as held until it is this old.
-const UNREADABLE_LOCK_MS = 60_000;
+// Grant locks retain their existing recovery window for unreadable files.
+const UNREADABLE_GRANT_LOCK_MS = 60_000;
 const HELD = Object.freeze({ pid: null, conversation: null });
 // Released generations kept below the lock, so a slow contender meets EEXIST.
 const KEPT_GENERATIONS = 20;
@@ -512,28 +505,23 @@ function lockIsLive(holder, isRunning) {
 
 // What the current generation says: its live holder, HELD while it cannot be
 // read yet, or null when the lock is free. Reading never changes anything.
-function holderOf(current, isRunning) {
+function holderOf(current, isRunning, { preserveGrantRecovery = false } = {}) {
   if (!current) return null;
   const holder = readJsonOrNull(current.path);
   if (holder?.released === true) return null;
+  if (!preserveGrantRecovery && !(Number.isInteger(holder?.pid) && holder.pid > 0)) return HELD;
   if (lockIsLive(holder, isRunning)) return holder;
   if (holder) return null;
   const stat = statOrNull(current.path);
-  return stat && Date.now() - stat.mtimeMs < UNREADABLE_LOCK_MS ? HELD : null;
+  return stat && Date.now() - stat.mtimeMs < UNREADABLE_GRANT_LOCK_MS ? HELD : null;
 }
 
-// The holder of a live grant in this workspace, or null when the lock is free.
-export function liveGrantLock(cwd, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
-  return legacyHolder(cwd, directory, isRunning) ?? holderOf(currentGrantLock(cwd, directory), isRunning);
-}
-
-export function acquireGrantLock(cwd, conversationId, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
-  const folder = grantLockFolder(cwd, directory);
+function acquireGenerationLock(folder, owner, isRunning, options = {}) {
   mkdirSync(folder, { recursive: true });
-  const content = JSON.stringify({ pid: process.pid, conversation: conversationId ?? null }, null, 1);
+  const content = JSON.stringify(owner, null, 1);
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const current = currentGrantLock(cwd, directory);
-    if (legacyHolder(cwd, directory, isRunning) || holderOf(current, isRunning)) return null;
+    const current = currentGenerationLock(folder);
+    if (options.legacyHolder?.() || holderOf(current, isRunning, options)) return null;
     const next = (current?.generation ?? -1) + 1;
     const path = join(folder, `${next}.json`);
     let published;
@@ -548,8 +536,8 @@ export function acquireGrantLock(cwd, conversationId, directory = STATE_DIRECTOR
     if (published) {
       // A contender that saw an old generation may publish below the lock after
       // older generations were pruned; it holds the lock only if it is highest.
-      if (currentGrantLock(cwd, directory)?.generation !== next) {
-        rmSync(path, { force: true });
+      if (currentGenerationLock(folder)?.generation !== next) {
+        if (options.preserveGrantRecovery) rmSync(path, { force: true });
         continue;
       }
       // Generation numbers are never reused: release marks a generation
@@ -568,10 +556,29 @@ export function acquireGrantLock(cwd, conversationId, directory = STATE_DIRECTOR
 
 // Marks the holder's own generation released. Deleting it would let a slower
 // contender publish the same generation number again.
+function releaseGenerationLock(path) {
+  writeJsonAtomically(path, { released: true, pid: process.pid });
+}
+
+// The holder of a live grant in this workspace, or null when the lock is free.
+export function liveGrantLock(cwd, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
+  return legacyHolder(cwd, directory, isRunning)
+    ?? holderOf(currentGenerationLock(grantLockFolder(cwd, directory)), isRunning, { preserveGrantRecovery: true });
+}
+
+export function acquireGrantLock(cwd, conversationId, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
+  return acquireGenerationLock(
+    grantLockFolder(cwd, directory),
+    { pid: process.pid, conversation: conversationId ?? null },
+    isRunning,
+    { legacyHolder: () => legacyHolder(cwd, directory, isRunning), preserveGrantRecovery: true },
+  );
+}
+
 export function releaseGrantLock(path) {
   if (!path) return;
   try {
-    writeJsonAtomically(path, { released: true, pid: process.pid });
+    releaseGenerationLock(path);
   } catch {
     rmSync(path, { force: true });
   }
@@ -582,7 +589,7 @@ export function releaseGrantLock(path) {
 // read, so of a run and a grant starting together at least one sees the other:
 // a run on another conversation can never start while that rule is applied.
 function runRegistry(cwd, directory) {
-  return join(directory, 'active-runs', workspaceDigest(cwd));
+  return join(directory, 'active-runs', workspaceDigest(sessionKey(cwd)));
 }
 
 // `expiresAt` bounds how long a record whose provider may be starting keeps a

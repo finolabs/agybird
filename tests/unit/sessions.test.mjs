@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
@@ -159,26 +160,70 @@ test('treats a symlinked workspace as the same session as its real path', () => 
   }
 });
 
-test('writes and forgets a record only under its lock, and takes over a stale one', () => {
+function sessionLockFixture(t) {
   const directory = temporaryDirectory();
   const workspace = temporaryDirectory();
-  try {
-    const path = writeSession(workspace, 'conv-1', directory);
-    const lock = `${path}.lock`;
-    writeFileSync(lock, '');
-    assert.equal(writeSession(workspace, 'conv-2', directory), null, 'a held lock refuses the write');
-    assert.equal(forgetSession(workspace, 'conv-1', directory), false, 'a held lock refuses the delete');
-    assert.equal(readSession(workspace, directory), 'conv-1');
-
-    const old = new Date(Date.now() - 60_000);
-    utimesSync(lock, old, old);
-    assert.equal(forgetSession(workspace, 'conv-other', directory), false, 'another id is never forgotten');
-    assert.equal(forgetSession(workspace, 'conv-1', directory), true);
-    assert.deepEqual(readdirSync(join(directory, 'sessions')), [], 'neither record nor lock is left');
-  } finally {
+  t.after(() => {
     rmSync(directory, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });
-  }
+  });
+  const session = sessionRecord(workspace, directory);
+  const lockFolder = join(directory, 'session-locks', basename(session.path, '.json'));
+  mkdirSync(lockFolder, { recursive: true });
+  return { directory, workspace, session, lockFolder };
+}
+
+test('supersedes a dead session lock without waiting for it to age or deleting it', (t) => {
+  const { directory, workspace, session, lockFolder } = sessionLockFixture(t);
+  const child = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(child.status, 0);
+  const holder = JSON.stringify({ pid: child.pid });
+  const dead = join(lockFolder, '0.json');
+  writeFileSync(dead, holder);
+
+  assert.equal(writeSession(workspace, 'conv-1', directory), session.path);
+  assert.equal(readSession(workspace, directory), 'conv-1');
+  assert.equal(readFileSync(dead, 'utf8'), holder);
+  assert.equal(JSON.parse(readFileSync(join(lockFolder, '1.json'), 'utf8')).released, true);
+});
+
+test('neither writes nor forgets under a live session lock, even an old one', (t) => {
+  const { directory, workspace, lockFolder } = sessionLockFixture(t);
+  writeSession(workspace, 'conv-1', directory);
+  const lock = join(lockFolder, '1.json');
+  const holder = JSON.stringify({ pid: process.pid });
+  writeFileSync(lock, holder);
+  const old = new Date(Date.now() - 120_000);
+  utimesSync(lock, old, old);
+
+  assert.equal(writeSession(workspace, 'conv-2', directory), null, 'a live holder refuses the write');
+  assert.equal(forgetSession(workspace, 'conv-1', directory), false, 'a live holder refuses the delete');
+  assert.equal(readSession(workspace, directory), 'conv-1');
+  assert.equal(readFileSync(lock, 'utf8'), holder);
+});
+
+test('a released generation lets the next writer or forgetter in without losing a newer record', (t) => {
+  const { directory, workspace, session, lockFolder } = sessionLockFixture(t);
+  assert.equal(writeSession(workspace, 'conv-1', directory), session.path);
+  assert.equal(JSON.parse(readFileSync(join(lockFolder, '0.json'), 'utf8')).released, true);
+  assert.equal(writeSession(workspace, 'conv-2', directory), session.path);
+  assert.equal(forgetSession(workspace, 'conv-1', directory), false, 'another id is never forgotten');
+  assert.equal(readSession(workspace, directory), 'conv-2');
+  assert.equal(forgetSession(workspace, 'conv-2', directory), true);
+  assert.equal(readSession(workspace, directory), null);
+  assert.deepEqual(readdirSync(lockFolder).sort(), ['0.json', '1.json', '2.json', '3.json']);
+});
+
+test('does not take an old session generation whose owner cannot be read', (t) => {
+  const { directory, workspace, lockFolder } = sessionLockFixture(t);
+  const lock = join(lockFolder, '0.json');
+  writeFileSync(lock, '');
+  const old = new Date(Date.now() - 120_000);
+  utimesSync(lock, old, old);
+
+  assert.equal(writeSession(workspace, 'conv-1', directory), null);
+  assert.equal(readFileSync(lock, 'utf8'), '');
+  assert.deepEqual(readdirSync(lockFolder), ['0.json']);
 });
 
 test('keeps writing to the record pinned at resume when the workspace path then resolves elsewhere', () => {
@@ -196,6 +241,10 @@ test('keeps writing to the record pinned at resume when the workspace path then 
     assert.equal(readSession(first, directory), 'conv-1');
     assert.equal(readSession(second, directory), null);
     assert.equal(forgetSession(link, 'conv-1', directory, record), true);
+    const lockRoot = join(directory, 'session-locks');
+    const digest = basename(record.path, '.json');
+    assert.deepEqual(readdirSync(lockRoot), [digest], 'both mutations use the original workspace lock');
+    assert.deepEqual(readdirSync(join(lockRoot, digest)).sort(), ['0.json', '1.json']);
   } finally {
     rmSync(directory, { recursive: true, force: true });
     rmSync(first, { recursive: true, force: true });
