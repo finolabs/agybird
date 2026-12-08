@@ -48,6 +48,19 @@ test('parses the nested event envelope emitted by agy 1.1.9', () => {
   assert.equal(classifyOutcome({ parsed, exitCode: 0, stderr: '' }).status, 'success');
 });
 
+for (const [shape, payload] of Object.entries({
+  'data.step': { data: { step: { step_type: 'planner_response' } } },
+  update: { update: { step_type: 'planner_response' } },
+})) {
+  test(`counts a planner step in ${shape} as turn activity`, () => {
+    const parser = createStreamParser();
+    parser.push(JSON.stringify({ event: 'step_update', ...payload }));
+    const parsed = parser.finish();
+    assert.deepEqual(parsed.toolCalls, []);
+    assert.equal(parsed.sawTurnActivity, true);
+  });
+}
+
 test('handles chunks split across NDJSON boundaries', () => {
   const parser = createStreamParser();
   parser.push('{"type":"init","conversation_id":"conv-chunk"}\n{"type":"res');

@@ -812,8 +812,7 @@ function firstDefined(...values) {
   return values.find((value) => value !== undefined && value !== null);
 }
 
-function normalizeToolEvent(event) {
-  const step = firstDefined(event.step, event.step_update, event.data?.step, event.update, event);
+function normalizeToolEvent(event, step) {
   const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : {};
   const name = firstDefined(
     step.tool_name,
@@ -858,8 +857,7 @@ function mergeToolCall(toolCalls, update) {
   toolCalls.set(update.id, existing);
 }
 
-function normalizeSubagentInfo(event) {
-  const step = firstDefined(event.step, event.step_update, event.data?.step, event.update, event);
+function normalizeSubagentInfo(step) {
   if (!step || typeof step !== 'object') return [];
   const subagentInfo = step.subagent_info && typeof step.subagent_info === 'object' ? step.subagent_info : null;
   const rawSubagents = subagentInfo
@@ -957,11 +955,12 @@ export function createStreamParser() {
       state.conversationId,
     );
 
-    const toolUpdate = normalizeToolEvent(event);
+    const step = firstDefined(event.step, event.step_update, event.data?.step, event.update);
+    const toolUpdate = normalizeToolEvent(event, step ?? event);
     if (toolUpdate) mergeToolCall(state.toolCalls, toolUpdate);
-    if (toolUpdate || stepUpdate || event.step) state.sawTurnActivity = true;
+    if (toolUpdate || (step && typeof step === 'object')) state.sawTurnActivity = true;
 
-    const subagents = normalizeSubagentInfo(event);
+    const subagents = normalizeSubagentInfo(step ?? event);
     const subagentStepDone = COMPLETED_STATUS.includes(toolUpdate?.status);
     for (const sub of subagents) {
       const key = sub.conversation_id ?? `${sub.type_name}-${state.subagents.size}`;
