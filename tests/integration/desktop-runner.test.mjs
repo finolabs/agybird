@@ -1853,6 +1853,19 @@ test('an error the app shows in place of the reply ends the turn: a quota error 
   assert.match(second.warnings.join(' '), /answered the turn with an error: Something went wrong/);
 });
 
+test('a 2.38 step-only frame (Agent said, then Worked for, no reply and no error yet) is no finished reply: the run waits for what comes next', async () => {
+  const failed = setup({ runningPolls: 1, stepOnlyPolls: 2, agentError: 'Something went wrong.' });
+  const first = (await run(failed)).envelope;
+  assert.equal(first.status, 'error', JSON.stringify(first));
+  assert.match(first.warnings.join(' '), /answered the turn with an error: Something went wrong/);
+  assert.ok(failed.fake().stepOnlyShown >= 2, 'the step-only frame was read first');
+  const replied = setup({ runningPolls: 1, stepOnlyPolls: 2, reply: 'Done after steps.' });
+  const second = (await run(replied)).envelope;
+  assert.equal(second.status, 'success', second.warnings.join(' | '));
+  assert.equal(second.response, 'Done after steps.');
+  assert.ok(replied.fake().stepOnlyShown >= 2, 'the step-only frame was read first');
+});
+
 // Guards from the controls research (2026-11-28).
 test('the app quota banner blocks model_quota before anything is pasted', async () => {
   const context = setup({ runningPolls: 1, quotaBanner: { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } });

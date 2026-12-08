@@ -208,6 +208,15 @@ function listed() {
 // (Copy) and Stop execution.
 function controls() {
   if (!state.sent) return [];
+  // 2.38 between a turn's steps and its reply or error: `Agent said` and a
+  // `Worked for` step group only.
+  if (state.stepOnlyNow) {
+    return [
+      { depth: 2, role: 'AXHeading', label: 'Agent said' },
+      { depth: 2, role: 'AXGroup', label: '' },
+      { depth: 3, role: 'AXButton', label: 'Worked for 5s' },
+    ];
+  }
   if (pickerLayout()) {
     return [
       { depth: 2, role: 'AXHeading', label: 'Agent said' },
@@ -477,11 +486,25 @@ function answer() {
       else if (state.sent && !running) reply = currentReply();
       // agentError: the app shows an error where the reply goes.
       if (state.sent && !running && state.agentError) reply = null;
+      // stepOnlyPolls: snapshots once the run stops that show only the turn's
+      // steps (2.38), read as desktop-ax.js reads them, before its reply or error.
+      let agentError = state.sent && !running ? state.agentError ?? null : null;
+      if (state.sent && !running && !lagging && !dialog && state.stepOnlyPolls > 0) {
+        state.stepOnlyPolls -= 1;
+        state.stepOnlyShown = (state.stepOnlyShown ?? 0) + 1;
+        state.stepOnlyNow = true;
+        try {
+          reply = decisions.reply(screenNodes(true));
+          agentError = decisions.agentError(screenNodes(true));
+        } finally {
+          delete state.stepOnlyNow;
+        }
+      }
       return {
         labels: Object.fromEntries(LABELS.map((label) => [label, label !== state.missingLabel])),
         preset: running ? null : state.preset,
         model: state.model,
-        agent_error: state.sent && !running ? state.agentError ?? null : null,
+        agent_error: agentError,
         branch: state.branch ?? null,
         // quotaBannerModels: models the app shows its quota banner for.
         quota_banner: state.quotaBanner ?? (state.quotaBannerModels?.includes(state.model) ? { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } : null),

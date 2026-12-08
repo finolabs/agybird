@@ -253,6 +253,20 @@ test('a 2.38 error after a worked-for step is the agent error, not an empty repl
   assert.equal(reply(nodes), null, 'an error in place of the reply is no reply');
 });
 
+test('a 2.38 step-only frame (a worked-for step, no reply text, no error yet) is no reply', () => {
+  const { agentError, reply } = loadAxDecisions();
+  const nodes = bare(TITLE,
+    node(2, 'AXHeading', 'You said'),
+    node(3, 'AXStaticText', '', `Explain README.md.\n${MARK}`),
+    node(2, 'AXHeading', 'Agent said'),
+    node(3, 'AXStaticText', '', 'Agent said'),
+    node(2, 'AXGroup'),
+    node(3, 'AXButton', 'Worked for 5s'),
+  );
+  assert.equal(reply(nodes), null);
+  assert.equal(agentError(nodes), null);
+});
+
 test('a single conversation pane still yields its dialog, Stop, Copy and reply, all inside it', () => {
   const nodes = bare(TITLE, pane(`Explain README.md.\n${MARK}`, { dialog: 'Allow running ls?' }));
   const start = nodes.findIndex((entry) => entry.role === 'AXWebArea' && entry.label === TITLE);

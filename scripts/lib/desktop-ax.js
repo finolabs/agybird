@@ -302,7 +302,9 @@ function chooseComposer(nodes, expected, control) {
 
 // The last reply in the conversation on screen: the groups after the last
 // `Agent said` heading, at the heading's own depth, up to the response actions
-// that follow (replyEnd); null until the first of them is a group.
+// that follow (replyEnd); null until the first of them is a group, and while
+// they hold no text at all: 2.38 shows the turn's steps (`Worked for 5s`)
+// before its reply or its Error button, and that is no finished reply.
 function reply(nodes, read) {
   const textOf = read || readNode;
   const headings = withinConversation(nodes, (node) => node.role === 'AXHeading' && node.label === 'Agent said', 'Agent said');
@@ -317,7 +319,7 @@ function reply(nodes, read) {
   for (let index = start; index < end; index += 1) {
     if (nodes[index].role === 'AXStaticText') lines.push(textOf(nodes[index]));
   }
-  return lines.join('\n');
+  return lines.length > 0 ? lines.join('\n') : null;
 }
 
 // The error the app shows in place of the last reply (2.36 draws it as a
