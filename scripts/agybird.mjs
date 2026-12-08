@@ -1378,7 +1378,7 @@ export function killDeadline(timeout) {
 
 export function timeoutToMilliseconds(timeout) {
   const match = /^(\d+)(ms|s|m)$/.exec(timeout);
-  if (!match) throw new Error(`Invalid timeout: ${timeout}`);
+  if (!match) throw new Error(`Invalid timeout: ${timeout} (a whole number with ms, s or m, such as 90s or 25m)`);
   const factors = { ms: 1, s: 1_000, m: 60_000 };
   return Number(match[1]) * factors[match[2]];
 }

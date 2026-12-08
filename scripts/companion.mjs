@@ -129,7 +129,7 @@ export function parseFlags(argv, spec) {
 
 export function timeoutMs(timeout) {
   const match = /^(\d+)(ms|s|m)$/.exec(timeout);
-  if (!match) throw new Error(`Invalid timeout: ${timeout}`);
+  if (!match) throw new Error(`Invalid timeout: ${timeout} (a whole number with ms, s or m, such as 90s or 25m)`);
   return Number(match[1]) * { ms: 1, s: 1_000, m: 60_000 }[match[2]];
 }
 
