@@ -841,14 +841,16 @@ async function commandTask(argv, env) {
   // agybird:image-end
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
-  // The retry named in a missing-conversation warning repeats this command.
-  let freshRetry = 'task --fresh';
+  // The retry named in a missing-conversation warning repeats this command,
+  // from what it already chose; the transport is not resolved again. An
+  // approval names its conversation, which has no fresh retry, so it gets none.
+  let freshRetry = approval.conversation ? undefined : 'task --fresh';
   // agybird:desktop-start
-  // On the CLI here although the app transport is configured: the retry stays on the CLI.
-  if (transportFor({ cwd, env }).transport === 'desktop') freshRetry = 'task --via cli --fresh';
+  // Put on the CLI with --via: the retry stays on the CLI the same way.
+  if (freshRetry && options.via === 'cli') freshRetry = 'task --via cli --fresh';
   // agybird:desktop-end
   // agybird:image-start
-  if (category === 'image') freshRetry = 'image --fresh';
+  if (freshRetry && category === 'image') freshRetry = 'image --fresh';
   // agybird:image-end
   const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text, freshRetry };
   finishTask(options, await launch({ cwd, kind: 'task', title: text.slice(0, 80), request, background: options.background, env, model }));
