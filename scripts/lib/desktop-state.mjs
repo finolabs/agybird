@@ -32,11 +32,17 @@ export function checkPlatform(platform) {
   if (platform !== 'darwin') throw new Blocked('not_macos', 'The desktop transport runs only on macOS.');
 }
 
+// Whether the runner drives this app version: a tested one, or any with
+// AGYBIRD_DESKTOP_ALLOW_VERSION=1 (`allowVersion`).
+export function supportedVersion(version, { allowVersion = false } = {}) {
+  return allowVersion || TESTED_VERSION.test(version ?? '');
+}
+
 export function checkProbe(probe, { platform, allowVersion }) {
   checkPlatform(platform);
   if (!probe.pid) throw new Blocked('app_missing', 'The Antigravity app is not running; open it and sign in, then retry.');
   if (!probe.trusted) throw new Blocked('not_trusted', 'Accessibility is not granted to the app that runs Agybird. Grant it in System Settings > Privacy & Security > Accessibility, then start a new session.');
-  if (!allowVersion && !TESTED_VERSION.test(probe.version ?? '')) {
+  if (!supportedVersion(probe.version, { allowVersion })) {
     throw new Blocked('unsupported_version', `Antigravity ${probe.version ?? '(unknown version)'} is outside the tested 2.35.x, 2.36.x and 2.38.x range; set AGYBIRD_DESKTOP_ALLOW_VERSION=1 to run anyway.`);
   }
 }

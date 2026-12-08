@@ -36,6 +36,7 @@ import { coveringLimits } from './lib/quota.mjs';
 import { processAlive, withJobLock } from './lib/jobs.mjs';
 import { assertTransportSupported, checkTransport, resolveTransport } from './lib/transport.mjs';
 import { callBridge } from './lib/desktop-bridge.mjs';
+import { supportedVersion } from './lib/desktop-state.mjs';
 // agybird:desktop-end
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -1031,9 +1032,10 @@ async function commandSetup(argv, env) {
   if (report.transport === 'cli' && process.platform === 'darwin') {
     try {
       const probe = await callBridge(['probe'], { env, timeoutMs: 10_000 });
-      report.desktop = { running: probe.pid !== null && probe.pid !== undefined, version: probe.version ?? null };
+      // supported: the runner's own version check, so setup suggests no switch it would refuse.
+      report.desktop = { running: probe.pid !== null && probe.pid !== undefined, version: probe.version ?? null, supported: supportedVersion(probe.version, { allowVersion: env.AGYBIRD_DESKTOP_ALLOW_VERSION === '1' }) };
     } catch {
-      report.desktop = { running: false, version: null };
+      report.desktop = { running: false, version: null, supported: false };
     }
   }
   // agybird:desktop-end
@@ -1061,7 +1063,8 @@ async function commandSetup(argv, env) {
     // agybird:desktop-start
     `Transport: ${report.transport} (${report.transportSource})`,
     `Archive finished desktop conversations: ${report.archiveFinished ? 'on' : 'off'}`,
-    ...(report.desktop?.running ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ' --here' : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
+    ...(report.desktop?.running && report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ' --here' : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
+    ...(report.desktop?.running && !report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? '(unknown version)'} is open; the desktop transport does not support this version`] : []),
     // agybird:desktop-end
     ...report.limits.map((limit) => `Quota: ${limit.label} (${limit.window}) ${limit.remaining}%, resets ${localTime(limit.resetAt)}`),
     ...report.problems.map((problem) => `Problem: ${problem}`),
