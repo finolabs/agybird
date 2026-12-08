@@ -278,6 +278,11 @@ async function executeJob(directory, job, env) {
       },
     });
     let { envelope } = await runOnce(request);
+    // The runner's retry hint names its own flag; the user retries through
+    // the same companion command as the job's (request.freshRetry).
+    if (request.freshRetry && Array.isArray(envelope?.warnings)) {
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => (warning.includes('no longer exists in agy; rerun with --new-session') ? warning.replace('rerun with --new-session', `rerun with ${request.freshRetry}`) : warning)) };
+    }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
     writeFileSync(renderedPath(directory, job.id), rendered, { mode: 0o600 });
@@ -565,7 +570,9 @@ async function commandTask(argv, env) {
   if (approval.conversation) runnerArgs.push('--conversation', approval.conversation);
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
-  const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text };
+  // The retry named in a missing-conversation warning repeats this command.
+  let freshRetry = 'task --fresh';
+  const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text, freshRetry };
   finishTask(options, await launch({ cwd, kind: 'task', title: text.slice(0, 80), request, background: options.background, env, model }));
 }
 
