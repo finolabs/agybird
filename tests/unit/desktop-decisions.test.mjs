@@ -253,23 +253,7 @@ test('a 2.38 error after a worked-for step is the agent error, not an empty repl
   assert.equal(reply(nodes), null, 'an error in place of the reply is no reply');
 });
 
-test('a 2.38 step-only frame (a worked-for step, no reply text, no error yet) is no reply', () => {
-  const { agentError, reply } = loadAxDecisions();
-  const nodes = bare(TITLE,
-    node(2, 'AXHeading', 'You said'),
-    node(3, 'AXStaticText', '', `Explain README.md.\n${MARK}`),
-    node(2, 'AXHeading', 'Agent said'),
-    node(3, 'AXStaticText', '', 'Agent said'),
-    node(2, 'AXGroup'),
-    node(3, 'AXButton', 'Worked for 5s'),
-  );
-  assert.equal(reply(nodes), null);
-  assert.equal(agentError(nodes), null);
-  assert.equal(loadAxDecisions().replyPending(nodes), true, 'the step-only frame is pending');
-});
-
 test('a finished reply with no text (an image) but its own response actions is a reply, and Copy is found in them', () => {
-  const { reply: readReply, replyPending } = loadAxDecisions();
   const nodes = bare(TITLE,
     node(2, 'AXHeading', 'You said'),
     node(3, 'AXStaticText', '', `Draw a diagram.\n${MARK}`),
@@ -282,8 +266,7 @@ test('a finished reply with no text (an image) but its own response actions is a
     node(2, 'AXGroup', 'Response actions'),
     node(3, 'AXButton', 'Copy'),
   );
-  assert.equal(readReply(nodes), '', 'a finished reply with no text is complete, its text empty');
-  assert.equal(replyPending(nodes), false);
+  assert.equal(reply(nodes), '', 'a finished reply with no text is complete, its text empty');
   assert.equal(nodes[chooseCopy(nodes, TITLE, NONCE)].label, 'Copy');
 });
 

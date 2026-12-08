@@ -207,27 +207,7 @@ function listed() {
 // A conversation's controls once sent: the reply with its response actions
 // (Copy) and Stop execution.
 function controls() {
-  // earlier.stepOnly: the earlier conversation shows 2.38's step-only frame;
-  // earlier.reply: it shows a finished reply with its response actions.
-  if (!state.sent && !state.earlier?.stepOnly && state.earlier?.reply === undefined) return [];
-  if (!state.sent && state.earlier.reply !== undefined && !state.earlier.stepOnly) {
-    return [
-      { depth: 2, role: 'AXHeading', label: 'Agent said' },
-      { depth: 2, role: 'AXGroup', label: '' },
-      { depth: 3, role: 'AXStaticText', label: '', value: String(state.earlier.reply) },
-      { depth: 2, role: 'AXGroup', label: 'Response actions' },
-      { depth: 3, role: 'AXButton', label: 'Copy' },
-    ];
-  }
-  // 2.38 between a turn's steps and its reply or error: `Agent said` and a
-  // `Worked for` step group only.
-  if (state.stepOnlyNow || !state.sent) {
-    return [
-      { depth: 2, role: 'AXHeading', label: 'Agent said' },
-      { depth: 2, role: 'AXGroup', label: '' },
-      { depth: 3, role: 'AXButton', label: 'Worked for 5s' },
-    ];
-  }
+  if (!state.sent) return [];
   if (pickerLayout()) {
     return [
       { depth: 2, role: 'AXHeading', label: 'Agent said' },
@@ -471,14 +451,12 @@ function answer() {
       // Read before the count drops, as the app shows it during this read.
       const shownTitle = title();
       let own;
-      let pending;
       let shownReply;
       try {
         if (args[0] !== undefined) own = decisions.ownConversation(screenNodes(false), args[0]);
         // As desktop-ax.js reads them: only inside the one titled conversation.
         decisions.running(screenNodes(true));
         shownReply = decisions.reply(screenNodes(true));
-        pending = decisions.replyPending(screenNodes(true));
         decisions.dialogs(screenNodes(true));
       } catch (error) {
         return { error: error.message };
@@ -502,26 +480,11 @@ function answer() {
       else if (state.sent && !running) reply = state.imageReply ? shownReply : currentReply();
       // agentError: the app shows an error where the reply goes.
       if (state.sent && !running && state.agentError) reply = null;
-      // stepOnlyPolls: snapshots once the run stops that show only the turn's
-      // steps (2.38), read as desktop-ax.js reads them, before its reply or error.
-      let agentError = state.sent && !running ? state.agentError ?? null : null;
-      if (state.sent && !running && !lagging && !dialog && state.stepOnlyPolls > 0) {
-        state.stepOnlyPolls -= 1;
-        state.stepOnlyShown = (state.stepOnlyShown ?? 0) + 1;
-        state.stepOnlyNow = true;
-        try {
-          reply = decisions.reply(screenNodes(true));
-          agentError = decisions.agentError(screenNodes(true));
-          pending = decisions.replyPending(screenNodes(true));
-        } finally {
-          delete state.stepOnlyNow;
-        }
-      }
       return {
         labels: Object.fromEntries(LABELS.map((label) => [label, label !== state.missingLabel])),
         preset: running ? null : state.preset,
         model: state.model,
-        agent_error: agentError,
+        agent_error: state.sent && !running ? state.agentError ?? null : null,
         branch: state.branch ?? null,
         // quotaBannerModels: models the app shows its quota banner for.
         quota_banner: state.quotaBanner ?? (state.quotaBannerModels?.includes(state.model) ? { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } : null),
@@ -532,7 +495,6 @@ function answer() {
         sendable: !running && !dialog,
         dialog,
         reply,
-        pending,
         ...(own === undefined ? {} : { own }),
       };
     }
