@@ -1431,6 +1431,28 @@ test('a resumed approval opens its conversation from the sidebar when another on
   assert.ok(order.indexOf('open-row') >= 0 && order.indexOf('open-row') < order.indexOf('answer'));
 });
 
+test('on a sidebar with no status groups (2.38), the evidence that frees a kept app lock also removes that run\'s record', async () => {
+  const runs = (context) => join(context.stateDir, 'desktop-runs');
+  const records = (context, kept) => {
+    mkdirSync(runs(context), { recursive: true });
+    for (let n = 0; n < 4; n += 1) writeFileSync(join(runs(context), `kept${n}.json`), JSON.stringify({ pid: 999999, marker: `kept${n}`, project: 'ws', title: 'Gone Task - ws - Antigravity', app: true }));
+    writeFileSync(join(runs(context), `${NONCE}.json`), JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true, ...kept }));
+  };
+  // The record of the run that kept the lock goes, so a fifth place is free.
+  const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
+  appLock(context, Date.now() + 60 * 60_000);
+  records(context, {});
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.deepEqual(readdirSync(runs(context)).sort(), ['kept0.json', 'kept1.json', 'kept2.json', 'kept3.json']);
+  // A record with the same marker but another pid is not that run's.
+  const other = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
+  appLock(other, Date.now() + 60 * 60_000);
+  records(other, { pid: 999998 });
+  assert.equal((await run(other)).envelope.evidence.blocked_reason, 'too_many_runs');
+  assert.equal(readdirSync(runs(other)).length, 5);
+});
+
 test('a sidebar with no status groups keeps the run on screen with the app lock held', async () => {
   const context = settled({ runningPolls: 3, sidebarUngrouped: true });
   const { envelope } = await run(context);

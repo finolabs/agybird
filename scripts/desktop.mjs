@@ -893,12 +893,19 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     // Under the app lock: the records are counted, and a project created, by one run at a time.
     // A record whose run is gone is removed, unless it says the app may still
-    // run its task (app): that one counts until the sidebar shows its
-    // conversation alone and Idle, or the user removes it.
+    // run its task (app): that one counts until the evidence that freed its
+    // kept lock, or the sidebar showing its conversation alone and Idle, says
+    // its turn ended, or the user removes it.
     let kept = 0;
     for (const { path, record } of readRecords(runsDir)) {
       if (record.pid === process.pid || recordAlive(record)) continue;
       if (record.app !== true) {
+        rmSync(path, { force: true });
+        continue;
+      }
+      // The evidence that freed the kept app lock shows this run's turn ended.
+      // 2.38's sidebar has no status groups, so the check below never would.
+      if (ended && record.pid === ended.pid && record.marker === ended.marker) {
         rmSync(path, { force: true });
         continue;
       }
