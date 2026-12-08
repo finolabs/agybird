@@ -928,6 +928,14 @@ test('an ended run\'s record that cannot be removed is no live run: the run proc
     assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
     assert.ok(envelope.warnings.some((warning) => warning.includes(ended) && /could not be removed/.test(warning)), envelope.warnings.join(' | '));
     assert.equal(envelope.warnings.filter((warning) => warning.includes(ended)).length, 1, 'named once');
+    assert.ok(envelope.warnings.some((warning) => warning.includes(ended) && /later runs count it .* until it is removed/.test(warning)), envelope.warnings.join(' | '));
+    assert.ok(existsSync(ended));
+    // Only the run that found it ended leaves it out: a later run counts it
+    // again, here as the fifth of five runs, and names where to remove it.
+    const later = (await run(context)).envelope;
+    assert.equal(later.status, 'blocked', JSON.stringify(later));
+    assert.equal(later.evidence.blocked_reason, 'too_many_runs');
+    assert.ok(later.warnings.some((warning) => warning.includes(`remove its file in ${runs}`)), later.warnings.join(' | '));
     assert.ok(existsSync(ended));
   } finally {
     spawnSync('chflags', ['nouchg', ended]);

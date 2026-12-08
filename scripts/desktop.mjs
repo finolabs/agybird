@@ -951,7 +951,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     };
     const startUntil = Date.now() + ATTACH_WAIT_MS;
     // Records of ended runs whose removal failed: named for manual cleanup,
-    // and never counted as live runs below.
+    // and not counted as live runs below by this invocation only. Nothing
+    // remembers them, so a later run counts each again until it is removed.
     const unremoved = [];
     for (;;) {
       try {
@@ -1003,7 +1004,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       }
       kept += 1;
     }
-    for (const path of unremoved) warnings.push(`The record of an ended desktop run could not be removed; remove ${path} by hand.`);
+    for (const path of unremoved) warnings.push(`The record of an ended desktop run could not be removed; remove ${path} by hand. This run left it out, but later runs count it as a running task until it is removed.`);
     const others = readRecords(runsDir).filter(({ path, record }) => !unremoved.includes(path) && record.pid !== process.pid && (recordAlive(record) || record.app === true)).length;
     if (others >= MAX_RUNS) {
       const why = kept > 0 ? ` ${kept} of them ended without stopping their task in the app; once the app shows no run in one, remove its file in ${runsDir}.` : '';
