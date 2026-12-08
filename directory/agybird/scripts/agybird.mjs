@@ -904,9 +904,12 @@ export function createStreamParser() {
     const step = firstDefined(event.step, event.step_update, event.data?.step, event.update);
     const toolUpdate = normalizeToolEvent(event, step ?? event);
     if (toolUpdate) mergeToolCall(state.toolCalls, toolUpdate);
-    if (toolUpdate || (step && typeof step === 'object')) state.sawTurnActivity = true;
-
     const subagents = normalizeSubagentInfo(step ?? event);
+    // A step counts whether nested or flat: a flat event names its own step
+    // (a planner step, say) or adds a subagent.
+    const flatStep = !step && (firstDefined(event.step_type, event.step_index, event.step_id) !== undefined || subagents.length > 0);
+    if (toolUpdate || (step && typeof step === 'object') || flatStep) state.sawTurnActivity = true;
+
     const subagentStepDone = COMPLETED_STATUS.includes(toolUpdate?.status);
     for (const sub of subagents) {
       const key = sub.conversation_id ?? `${sub.type_name}-${state.subagents.size}`;
