@@ -187,20 +187,51 @@ test('supersedes a dead session lock without waiting for it to age or deleting i
   assert.equal(JSON.parse(readFileSync(join(lockFolder, '1.json'), 'utf8')).released, true);
 });
 
-test('neither writes nor forgets under a live session lock, even an old one', (t) => {
+test('neither writes nor forgets under a live session lock', (t) => {
   const { directory, workspace, lockFolder } = sessionLockFixture(t);
   writeSession(workspace, 'conv-1', directory);
   const lock = join(lockFolder, '1.json');
   const holder = JSON.stringify({ pid: process.pid });
   writeFileSync(lock, holder);
-  const old = new Date(Date.now() - 120_000);
-  utimesSync(lock, old, old);
 
   assert.equal(writeSession(workspace, 'conv-2', directory), null, 'a live holder refuses the write');
   assert.equal(forgetSession(workspace, 'conv-1', directory), false, 'a live holder refuses the delete');
   assert.equal(readSession(workspace, directory), 'conv-1');
   assert.equal(readFileSync(lock, 'utf8'), holder);
 });
+
+test('supersedes a session lock whose pid is live but far older than any write', (t) => {
+  const { directory, workspace, session, lockFolder } = sessionLockFixture(t);
+  writeSession(workspace, 'conv-1', directory);
+  const lock = join(lockFolder, '1.json');
+  // A dead holder whose pid was reused: the pid answers, the file is old.
+  const holder = JSON.stringify({ pid: process.pid });
+  writeFileSync(lock, holder);
+  const old = new Date(Date.now() - 120_000);
+  utimesSync(lock, old, old);
+
+  assert.equal(writeSession(workspace, 'conv-2', directory), session.path);
+  assert.equal(readSession(workspace, directory), 'conv-2');
+  assert.equal(forgetSession(workspace, 'conv-2', directory), true);
+  assert.equal(readFileSync(lock, 'utf8'), holder, 'the old generation is superseded, not rewritten');
+});
+
+for (const [label, content] of [['cannot be read', ''], ['names no pid', '{}'], ['names an invalid pid', '{"pid":0}']]) {
+  test(`holds a fresh session generation that ${label}, and supersedes it once stale`, (t) => {
+    const { directory, workspace, session, lockFolder } = sessionLockFixture(t);
+    const lock = join(lockFolder, '0.json');
+    writeFileSync(lock, content);
+
+    assert.equal(writeSession(workspace, 'conv-1', directory), null, 'a generation being written is held');
+    assert.deepEqual(readdirSync(lockFolder), ['0.json']);
+
+    const stale = new Date(Date.now() - 30_000);
+    utimesSync(lock, stale, stale);
+    assert.equal(writeSession(workspace, 'conv-1', directory), session.path);
+    assert.equal(readSession(workspace, directory), 'conv-1');
+    assert.equal(readFileSync(lock, 'utf8'), content, 'the stale generation is superseded, not rewritten');
+  });
+}
 
 test('a released generation lets the next writer or forgetter in without losing a newer record', (t) => {
   const { directory, workspace, session, lockFolder } = sessionLockFixture(t);
@@ -212,18 +243,6 @@ test('a released generation lets the next writer or forgetter in without losing 
   assert.equal(forgetSession(workspace, 'conv-2', directory), true);
   assert.equal(readSession(workspace, directory), null);
   assert.deepEqual(readdirSync(lockFolder).sort(), ['0.json', '1.json', '2.json', '3.json']);
-});
-
-test('does not take an old session generation whose owner cannot be read', (t) => {
-  const { directory, workspace, lockFolder } = sessionLockFixture(t);
-  const lock = join(lockFolder, '0.json');
-  writeFileSync(lock, '');
-  const old = new Date(Date.now() - 120_000);
-  utimesSync(lock, old, old);
-
-  assert.equal(writeSession(workspace, 'conv-1', directory), null);
-  assert.equal(readFileSync(lock, 'utf8'), '');
-  assert.deepEqual(readdirSync(lockFolder), ['0.json']);
 });
 
 test('keeps writing to the record pinned at resume when the workspace path then resolves elsewhere', () => {

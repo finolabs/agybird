@@ -362,7 +362,7 @@ export function readSession(cwd, directory = STATE_DIRECTORY, session = sessionR
 const SESSION_LOCK_WAIT_MS = 2_000;
 
 // Serializes writes with compare-and-delete. Waits briefly for a live holder
-// to release, and never takes over from a live or unknown owner.
+// to release; a holder counts as live only within the bounds in holderOf.
 function withSessionLock(folder, action) {
   const deadline = Date.now() + SESSION_LOCK_WAIT_MS;
   const wait = new Int32Array(new SharedArrayBuffer(4));
@@ -523,6 +523,16 @@ function publishExclusive(path, content) {
 
 // Grant locks retain their existing recovery window for unreadable files.
 const UNREADABLE_GRANT_LOCK_MS = 60_000;
+// A session generation is held only for one atomic write or removal, so these
+// bounds sit far beyond any real holder and beyond the 2 s a contender waits.
+// One that cannot be read or names no pid is mid-publish for that long at most.
+const UNREADABLE_SESSION_LOCK_MS = 10_000;
+// Node has no cheap, portable way to read another process's start time (macOS
+// has no /proc, and spawning ps on every check is too heavy), so a reused pid
+// cannot be told from the original holder. A pid holder therefore counts as
+// live only while its generation is younger than this; past it, the holder is
+// a dead run whose pid was reused or a stopped process, and is superseded.
+const SESSION_HOLDER_MAX_MS = 60_000;
 const HELD = Object.freeze({ pid: null, conversation: null });
 // Released generations kept below the lock, so a slow contender meets EEXIST.
 const KEPT_GENERATIONS = 20;
@@ -537,7 +547,12 @@ function holderOf(current, isRunning, { preserveGrantRecovery = false } = {}) {
   if (!current) return null;
   const holder = readJsonOrNull(current.path);
   if (holder?.released === true) return null;
-  if (!preserveGrantRecovery && !(Number.isInteger(holder?.pid) && holder.pid > 0)) return HELD;
+  if (!preserveGrantRecovery) {
+    const stat = statOrNull(current.path);
+    const age = stat ? Date.now() - stat.mtimeMs : Infinity;
+    if (!(Number.isInteger(holder?.pid) && holder.pid > 0)) return age < UNREADABLE_SESSION_LOCK_MS ? HELD : null;
+    return age < SESSION_HOLDER_MAX_MS && isRunning(holder.pid) ? holder : null;
+  }
   if (lockIsLive(holder, isRunning)) return holder;
   if (holder) return null;
   const stat = statOrNull(current.path);
@@ -1846,7 +1861,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     });
 
     if (unrecorded) {
-      outcome = { ...outcome, warnings: [...outcome.warnings, `Conversation ${parsed.conversationId} was not recorded for this workspace because another run holds its record; pass --conversation to resume it.`] };
+      outcome = { ...outcome, warnings: [...outcome.warnings, `Conversation ${parsed.conversationId} was not recorded for this workspace because another run holds its record; pass --conversation to resume it. If no other run is active, remove the lock folder ${session.lockFolder}.`] };
     }
     // A recorded conversation agy no longer has is forgotten so the next run does
     // not fail the same way; one the caller named is theirs to change.

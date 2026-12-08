@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { readSession, writeSession } from '../../scripts/agybird.mjs';
+import { readSession, sessionRecord, writeSession } from '../../scripts/agybird.mjs';
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(testDirectory, '..', '..');
@@ -264,6 +264,23 @@ test('keeps an explicit --conversation the caller named, even when agy has none'
 
   const next = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd });
   assert.equal(parseSingleEnvelope(next.stdout).evidence.session_resumed, true, 'the workspace record is untouched');
+});
+
+test('succeeds and warns, naming the lock folder, when a live run holds the session lock', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-lock-held-'));
+  const stateDir = mkdtempSync(join(tmpdir(), 'agybird-lock-held-state-'));
+  const { lockFolder } = sessionRecord(cwd, stateDir);
+  mkdirSync(lockFolder, { recursive: true });
+  writeFileSync(join(lockFolder, '0.json'), JSON.stringify({ pid: process.pid }));
+
+  const result = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd, stateDir });
+  const envelope = parseSingleEnvelope(result.stdout);
+  assert.equal(result.exitCode, 0);
+  assert.equal(envelope.status, 'success');
+  const warnings = envelope.warnings.join('\n');
+  assert.match(warnings, /was not recorded for this workspace/);
+  assert.ok(warnings.includes(lockFolder), 'the warning names the lock folder to remove');
+  assert.equal(readSession(cwd, stateDir), null);
 });
 
 test('keeps a newer record written while the resume of a gone conversation was running', async () => {
