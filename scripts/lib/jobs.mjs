@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export const TERMINAL_STATES = new Set(['completed', 'failed', 'cancelled']);
 // A worker that outlives its own timeout by this much is treated as gone.
@@ -32,7 +32,11 @@ const STALE_LOCK_MS = 30_000;
 
 export function jobsRoot(env = process.env) {
   if (env.AGYBIRD_JOBS_DIR) return env.AGYBIRD_JOBS_DIR;
-  const pluginData = env.CLAUDE_PLUGIN_DATA || env.PLUGIN_DATA;
+  // Claude Code names a plugin's data folder `<plugin>-<marketplace>`; a shell
+  // can inherit another plugin's, and jobs stored there are lost to a terminal
+  // (finolabs/agybird#63).
+  const claudeData = /^agybird(?:-|$)/.test(basename(env.CLAUDE_PLUGIN_DATA || '')) ? env.CLAUDE_PLUGIN_DATA : '';
+  const pluginData = claudeData || env.PLUGIN_DATA;
   if (pluginData) return join(pluginData, 'jobs');
   return join(homedir(), '.agybird', 'jobs');
 }
