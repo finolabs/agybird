@@ -794,6 +794,32 @@ test('three runs taking over one stale lock leave exactly one live holder', asyn
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, holders[0]);
 });
 
+test('taking over an abandoned app lock on its ended evidence retires that run\'s record in the same step', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
+  const path = join(directory, 'desktop.lock');
+  const runsDir = join(directory, 'desktop-runs');
+  mkdirSync(runsDir);
+  const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
+  writeFileSync(path, JSON.stringify(kept));
+  const record = (name, value) => writeFileSync(join(runsDir, `${name}.json`), JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, ...value }));
+  record('feedface', { pid: kept.pid, marker: kept.marker });
+  record('other-pid', { pid: 999999998, marker: kept.marker });
+  record('alive', { pid: process.pid, marker: kept.marker });
+  // The run stops right after it took the lock: nothing after acquireLock runs.
+  acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir });
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
+  assert.deepEqual(readdirSync(runsDir).sort(), ['alive.json', 'other-pid.json']);
+
+  // Without the evidence the lock is not taken, and the record stays.
+  const held = join(mkdtempSync(join(tmpdir(), 'agybird-dr-lock-')), 'desktop.lock');
+  const heldRuns = join(held, '..', 'desktop-runs');
+  mkdirSync(heldRuns);
+  writeFileSync(held, JSON.stringify(kept));
+  writeFileSync(join(heldRuns, 'feedface.json'), JSON.stringify({ pid: kept.pid, marker: kept.marker, app: true }));
+  assert.throws(() => acquireLock(held, Date.now() + 60_000, { ended: { ...kept, marker: 'cafebabe' }, runsDir: heldRuns }), /earlier desktop run/);
+  assert.deepEqual(readdirSync(heldRuns), ['feedface.json']);
+});
+
 test('the lock is never written through a file planted at its temporary name', { skip: process.platform === 'win32' }, () => {
   const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
   const path = join(directory, 'desktop.lock');

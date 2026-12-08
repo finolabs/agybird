@@ -212,8 +212,9 @@ function takeGuard(guard) {
 // the takeover guard, after it reads the lock again under the guard. No run can
 // then remove a lock another run has just taken, so at most one run holds it.
 // `hooks.stale` runs once a run holds the guard over a stale lock (tests only).
-// `ended` is an app lock the caller saw the app to be done with.
-export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null } = {}) {
+// `ended` is an app lock the caller saw the app to be done with; taking it
+// over also removes that run's record from `runsDir`.
+export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null, runsDir = null } = {}) {
   mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
   // `runs`: the holder is a run that acts in phases and gives the lock back
   // soon, so a run that finds it held waits for it instead of giving up.
@@ -244,6 +245,13 @@ export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, en
       hooks.stale?.();
       const again = readLock(path);
       if (again !== null && lockHeld(path, again, ended)) break;
+      // The evidence that frees a kept app lock also shows its run's turn
+      // ended: its record goes first, so no stop after the takeover strands it.
+      if (runsDir && again?.app === true && sameLock(again, ended)) {
+        for (const { path: recordPath, record } of readRecords(runsDir)) {
+          if (record.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) rmSync(recordPath, { force: true });
+        }
+      }
       rmSync(path, { force: true });
       if (link()) return path;
     } finally {
@@ -883,7 +891,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const startUntil = Date.now() + ATTACH_WAIT_MS;
     for (;;) {
       try {
-        lockPath = acquireLock(lockFile, lockExpiresAt, { ended });
+        lockPath = acquireLock(lockFile, lockExpiresAt, { ended, runsDir });
         break;
       } catch (error) {
         if (!(error instanceof Blocked) || Date.now() >= startUntil || !phased()) throw error;
