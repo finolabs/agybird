@@ -1946,6 +1946,15 @@ test('a row behind See all is shown before it counts as missing', async () => {
   assert.ok(context.fake().seeAllLocked.every(Boolean), 'See all only while the run holds the app');
 });
 
+test('a sidebar that turns title-only after See all is no miss: the on-screen reply decides', async () => {
+  const context = settled({ runningPolls: 6, reply: 'READY', sidebarMore: 165, ungroupedAfterSeeAll: true });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.equal(envelope.response, 'READY');
+  assert.ok(names(context).includes('see-all'));
+  assert.doesNotMatch(envelope.warnings.join(' | '), /did not list the run's conversation/);
+});
+
 test('a row that hides behind See all while the app is free is looked for only once the run holds the app again', async () => {
   const context = settled({ runningPolls: 6, reply: 'READY', sidebarMore: 165, sidebarMoreAfter: 2 });
   const { envelope } = await run(context);

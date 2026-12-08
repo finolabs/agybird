@@ -1268,6 +1268,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           if (error instanceof Cancelled) throw error;
           return { kind: 'error' };
         }
+        // Shown in full, the sidebar may list title-only rows: no miss, the
+        // on-screen reply decides, as for a title-only sidebar read directly.
+        if (side.grouped !== true) return { kind: 'ungrouped' };
       }
       const statuses = (side.statuses ?? []).filter((status) => typeof status === 'string');
       return statuses.length === 0 ? { kind: 'missing' } : { kind: 'rows', statuses };

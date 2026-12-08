@@ -661,6 +661,12 @@ function answer() {
       state.shownElsewhere = elsewhere;
       const missing = state.sidebarMissing || (state.sidebarMissingAfter !== undefined && state.sidebarReads.length > state.sidebarMissingAfter);
       if (state.sidebarUngrouped) return { grouped: false, statuses: [] };
+      // ungroupedAfterSeeAll: the read right after See all shows title-only
+      // rows, and the sidebar folds back behind See all for the next read.
+      if (state.ungroupedAfterSeeAll && state.seeAll) {
+        state.seeAll = false;
+        return { grouped: false, statuses: [] };
+      }
       // sidebarMore: the run's row hides behind "See all (N)" until it is
       // pressed (sidebarMoreAfter: only once more than that many reads were made).
       const hides = state.sidebarMoreAfter === undefined || state.sidebarReads.length > state.sidebarMoreAfter;
