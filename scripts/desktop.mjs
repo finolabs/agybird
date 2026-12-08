@@ -114,7 +114,24 @@ function writeRecord(path, value) {
   renameSync(temporary, path);
 }
 
-// Every readable record; another file there (a temporary one, .DS_Store) is not one.
+// A record file's content, or null. Only regular files are read: a link is
+// not followed and a FIFO or device is not opened for reading.
+function readRecordFile(path) {
+  let fd = null;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return null;
+    const record = JSON.parse(readFileSync(fd, 'utf8'));
+    return record && typeof record === 'object' ? record : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+// Every readable record; another file there (a temporary one, .DS_Store, a
+// link, a FIFO) is not one.
 function readRecords(directory) {
   let entries = [];
   try {
@@ -124,12 +141,8 @@ function readRecords(directory) {
   }
   return entries.flatMap((entry) => {
     const path = join(directory, entry);
-    try {
-      const record = JSON.parse(readFileSync(path, 'utf8'));
-      return record && typeof record === 'object' ? [{ path, record }] : [];
-    } catch {
-      return [];
-    }
+    const record = readRecordFile(path);
+    return record ? [{ path, record }] : [];
   });
 }
 
@@ -215,30 +228,12 @@ function takeGuard(guard) {
 
 // Removes the records of the run whose kept app lock `ended` shows done: those
 // with its pid and marker, of a run no longer alive. Such a record belongs to a
-// dead run, so this needs no lock. Only regular files are read: a link is not
-// followed and a FIFO or device is not opened for reading.
+// dead run, and its file to that run's invocation alone (runRecordPath), so
+// this needs no lock. Records are read as readRecords reads them.
 // `hooks.retire` runs after a matching record was read, before it is removed (tests only).
 function retireEndedRecords(runsDir, ended, hooks = {}) {
-  let entries = [];
-  try {
-    entries = readdirSync(runsDir).filter((entry) => entry.endsWith('.json'));
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const recordPath = join(runsDir, entry);
-    let record = null;
-    let fd = null;
-    try {
-      fd = openSync(recordPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      if (!fstatSync(fd).isFile()) continue;
-      record = JSON.parse(readFileSync(fd, 'utf8'));
-    } catch {
-      continue;
-    } finally {
-      if (fd !== null) closeSync(fd);
-    }
-    if (record?.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) {
+  for (const { path: recordPath, record } of readRecords(runsDir)) {
+    if (record.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) {
       hooks.retire?.(recordPath);
       rmSync(recordPath, { force: true });
     }

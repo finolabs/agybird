@@ -1539,6 +1539,25 @@ test('on a sidebar with no status groups (2.38), the evidence that frees a kept 
   assert.equal(readdirSync(runs(other)).length, 5);
 });
 
+test('the whole recovery path neither follows a linked record nor stalls on a FIFO in the runs folder', { skip: process.platform === 'win32', timeout: 60_000 }, async () => {
+  const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
+  appLock(context, Date.now() + 60 * 60_000);
+  const runs = join(context.stateDir, 'desktop-runs');
+  mkdirSync(runs, { recursive: true });
+  writeFileSync(join(runs, `${NONCE}.json`), JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true }));
+  // A link to a record of a gone run elsewhere (a scan that follows it would
+  // remove or count it), and a FIFO no one writes to (one that opens it stalls).
+  const outside = join(mkdtempSync(join(tmpdir(), 'agybird-dr-outside-')), 'target.json');
+  const target = JSON.stringify({ pid: 999999, marker: 'outside', project: 'ws', title: 'Gone Task - ws - Antigravity' });
+  writeFileSync(outside, target);
+  symlinkSync(outside, join(runs, 'linked.json'));
+  assert.equal(spawnSync('mkfifo', [join(runs, 'pipe.json')]).status, 0);
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.deepEqual(readdirSync(runs).sort(), ['linked.json', 'pipe.json']);
+  assert.equal(readFileSync(outside, 'utf8'), target);
+});
+
 test('a sidebar with no status groups keeps the run on screen with the app lock held', async () => {
   const context = settled({ runningPolls: 3, sidebarUngrouped: true });
   const { envelope } = await run(context);
