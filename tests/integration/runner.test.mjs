@@ -325,6 +325,17 @@ test('uses an exact stderr line when there is no terminal result', async () => {
   assert.equal(readSession(cwd, fakeState), 'conversation-q');
 });
 
+for (const shape of ['FLAT_PLANNER', 'FLAT_SUBAGENT']) {
+  test(`does not call the conversation gone after a flat step event and the exact stderr line (${shape})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-flat-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    const envelope = parseSingleEnvelope((await runRunner({ prompt: `CASE_GONE_CONVERSATION STDERR_ONLY ${shape}`, cwd })).stdout);
+    assert.equal(envelope.evidence.agy_exit_code, 1);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
 for (const scenario of ['SUCCESS_RESULT', 'DIFFERENT_ERROR', 'MISSING_TURNS', 'MULTIPLE_RESULTS', 'PRINT_TIMEOUT', 'HANG', 'OVERFLOW']) {
   test(`does not call the conversation gone despite the exact not-found stderr line (${scenario})`, async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-'));

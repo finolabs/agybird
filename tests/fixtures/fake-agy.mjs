@@ -42,6 +42,9 @@ if (prompt === '/usage') {
 if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conversation')) {
   const id = process.argv[process.argv.indexOf('--conversation') + 1];
   const notice = `conversation "${id}" not found`;
+  // A flat step event (no nested step object) before the exact stderr line.
+  if (prompt.includes('FLAT_PLANNER')) emit({ event: 'step_update', conversation_id: id, step_index: 0, state: 'DONE', step_type: 'planner_response' });
+  if (prompt.includes('FLAT_SUBAGENT')) emit({ event: 'step_update', conversation_id: id, subagent_info: { subagents: [{ type_name: 'research', conversation_id: 'sub-conv-flat' }] } });
   process.stderr.write(`error: ${notice}\n`);
   if (prompt.includes('HANG')) {
     await new Promise((resolve) => setTimeout(resolve, 30_000));
