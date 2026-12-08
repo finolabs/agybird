@@ -366,7 +366,7 @@ function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, co
     || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
   const notice = `conversation "${conversationId}" not found`;
   if (parsed.sawTerminalResult) {
-    return parsed.terminalResults === 1 && parsed.agyStatus === 'ERROR' && parsed.error === notice && parsed.numTurns === 0;
+    return parsed.terminalResults === 1 && parsed.agyStatus === 'ERROR' && parsed.terminalError === notice && parsed.numTurns === 0;
   }
   return String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
 }
@@ -904,6 +904,8 @@ export function createStreamParser() {
     agyStatus: null,
     finishedReason: null,
     error: null,
+    // The error of the last terminal result alone (null when it has none).
+    terminalError: null,
     numTurns: null,
     sawTurnActivity: false,
   };
@@ -972,8 +974,11 @@ export function createStreamParser() {
         state.response,
       );
       state.usage = firstDefined(terminal.usage, terminal.stats, state.usage);
-      // Keep the error, status and turn count from the same terminal result.
-      state.error = extractStreamError(firstDefined(terminal.error, event.error));
+      // `error` keeps the last message any result gave, for the evidence and
+      // the warning; `terminalError` is this result's own, read with its
+      // status and turn count.
+      state.terminalError = extractStreamError(firstDefined(terminal.error, event.error));
+      if (state.terminalError !== null) state.error = state.terminalError;
       if (Array.isArray(terminal.denied_actions)) {
         state.deniedActions = normalizeDeniedActions(terminal.denied_actions);
       }

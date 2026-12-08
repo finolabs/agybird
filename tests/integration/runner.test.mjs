@@ -336,6 +336,17 @@ for (const shape of ['FLAT_PLANNER', 'FLAT_SUBAGENT']) {
   });
 }
 
+test('keeps the last available error message across several results, and never calls such a run gone', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-mixed-results-'));
+  writeSession(cwd, 'conversation-q', fakeState);
+  const envelope = parseSingleEnvelope((await runRunner({ prompt: 'CASE_GONE_CONVERSATION MIXED_RESULTS', cwd })).stdout);
+  assert.equal(envelope.status, 'error');
+  assert.equal(envelope.evidence.agy_error?.message, 'quota exhausted for this model');
+  assert.match(envelope.warnings.join('\n'), /Antigravity reported error: "quota exhausted for this model"/);
+  assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-q');
+});
+
 for (const scenario of ['SUCCESS_RESULT', 'DIFFERENT_ERROR', 'MISSING_TURNS', 'MULTIPLE_RESULTS', 'PRINT_TIMEOUT', 'HANG', 'OVERFLOW']) {
   test(`does not call the conversation gone despite the exact not-found stderr line (${scenario})`, async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-'));

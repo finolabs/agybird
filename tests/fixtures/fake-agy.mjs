@@ -63,6 +63,11 @@ if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conver
     };
     // Two results that each look gone on their own.
     if (prompt.includes('MULTIPLE_RESULTS')) emit(result);
+    // An ERROR result with a message, then an ERROR result with none.
+    if (prompt.includes('MIXED_RESULTS')) {
+      emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', error: 'quota exhausted for this model', num_turns: 0, finished_reason: 'error' } });
+      delete result.result.error;
+    }
     emit(result);
   }
   process.exit(1);
