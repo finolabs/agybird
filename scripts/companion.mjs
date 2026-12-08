@@ -379,7 +379,7 @@ async function executeJob(directory, job, env) {
     }
     // agybird:desktop-end
     // The runner's retry hint names its own flag; the user retries through
-    // the companion command, and transport, that ran the job.
+    // the same companion command as the job's (request.freshRetry).
     if (request.freshRetry && Array.isArray(envelope?.warnings)) {
       envelope = { ...envelope, warnings: envelope.warnings.map((warning) => (warning.includes('no longer exists in agy; rerun with --new-session') ? warning.replace('rerun with --new-session', `rerun with ${request.freshRetry}`) : warning)) };
     }
@@ -841,10 +841,10 @@ async function commandTask(argv, env) {
   // agybird:image-end
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
-  // The retry named in a missing-conversation warning keeps this command and transport.
+  // The retry named in a missing-conversation warning repeats this command.
   let freshRetry = 'task --fresh';
   // agybird:desktop-start
-  // On the CLI here although the app transport is configured: a plain retry would run in the app.
+  // On the CLI here although the app transport is configured: the retry stays on the CLI.
   if (transportFor({ cwd, env }).transport === 'desktop') freshRetry = 'task --via cli --fresh';
   // agybird:desktop-end
   // agybird:image-start
