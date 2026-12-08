@@ -4,6 +4,7 @@ All notable changes to Agybird are documented in this file.
 
 ## Unreleased
 
+- The desktop transport supports Antigravity 2.38 (`TESTED_VERSION` covers 2.35.x, 2.36.x and 2.38.x). 2.38's sidebar shows each conversation's title without its project, so a run can no longer tell its row from a namesake's: on such a sidebar the run keeps its conversation on screen under the lock and decides the turn there, as before 2.36. Before, every 2.38 run ended `error` after Send and kept the lock. Desktop runs on 2.38 therefore go one at a time, and archiving finds no row to archive. Checked live on 2.38.0 (`docs/verification/2026-12-08-desktop-live-macos-2.38.md`).
 - A desktop run presses `Load older messages` at most 8 times each time it opens its conversation from the sidebar row, shared by all of its reads until the next opening, and 8 in all for its reads on screen before any opening (a resumed approval's read included, and the whole turn on a sidebar without status groups); before, each poll and the resume read could press 8 times. A read that finds nothing to load uses none of them. Stop keeps 8 of its own, and the run never presses it in the untitled conversation before Send has bound its title.
 
 ## 0.4.9 - 2026-11-30

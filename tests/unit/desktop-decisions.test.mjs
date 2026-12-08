@@ -532,6 +532,15 @@ test('the sidebar reads each row under its status heading, matched by title and 
   assert.deepEqual(sidebarState(sidebarNodes().filter((node) => !/^(In Progress|Blocked|Idle)$/.test(node.label)), 'Other Task', 'agybird').grouped, false);
 });
 
+test('a 2.38 sidebar, whose rows show no project, leaves the turn to on-screen polling', () => {
+  const { sidebarState } = loadAxDecisions();
+  // 2.38: each row shows its title alone, and a collapsed group hides its rows.
+  const titleOnly = sidebarNodes().filter((node) => !(node.role === 'AXStaticText' && /^(studio|huly-skill|agybird)$/.test(node.value)));
+  const shown = sidebarState(titleOnly, 'Code Review', 'agybird');
+  assert.equal(shown.grouped, false, 'rows that do not name their project cannot be matched to the run');
+  assert.equal(shown.rows.length, 0);
+});
+
 test('only the one Sidebar group is read: conversation text shaped like a row or a heading is not', () => {
   const { sidebarRows, sidebarState } = loadAxDecisions();
   const spoofed = sidebarState([...sidebarNodes(), ...spoofNodes()], 'Code Review', 'agybird');

@@ -457,12 +457,16 @@ function sidebarRows(nodes, read) {
 
 // The sidebar rows of `title` in `project`, with whether the read showed any
 // status heading in the sidebar at all (a sidebar grouped some other way, or
-// no single sidebar, shows none).
+// no single sidebar, shows none). 2.38 shows each row's title alone, so no
+// row can be matched to a project: a sidebar where no row names its project
+// counts as ungrouped, and on-screen polling decides the turn.
 function sidebarState(nodes, title, project, read) {
   const range = sidebarRange(nodes);
   let grouped = false;
   if (range) for (let at = range.start; at < range.end; at += 1) if (nodes[at].role === 'AXHeading' && SIDEBAR_STATUSES.indexOf(nodes[at].label) >= 0) grouped = true;
-  const rows = sidebarRows(nodes, read).filter((row) => row.title === title && row.project === project);
+  const all = sidebarRows(nodes, read);
+  if (all.length === 0) grouped = false;
+  const rows = all.filter((row) => row.title === title && row.project === project);
   return { grouped, rows };
 }
 
