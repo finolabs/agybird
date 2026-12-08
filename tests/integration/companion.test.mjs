@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { writeSession } from '../../scripts/agybird.mjs';
 import { companionEnv, runCompanion } from './helpers.mjs';
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -24,6 +25,15 @@ function json(result) {
   assert.equal(result.code, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test('a task on a gone recorded conversation tells the user to rerun with --fresh', async () => {
+  const env = companionEnv();
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-c-ws-'));
+  writeSession(cwd, 'conversation-q', env.AGYBIRD_STATE_DIR);
+  const run = await runCompanion(['task', 'CASE_GONE_CONVERSATION please inspect'], { env, cwd });
+  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with/);
+  assert.match(run.stdout, /`?task --fresh`?/);
+});
 
 test('status is empty for a workspace with no jobs', async () => {
   const status = json(await runCompanion(['status', '--json']));
