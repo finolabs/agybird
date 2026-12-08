@@ -334,13 +334,14 @@ export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
 
 // Only a complete startup failure can show that a conversation is gone.
 // The structured evidence must come from the only terminal result; stderr is
-// used only for older streams that have none.
+// used only for older streams that have none. A stdout line that is no event
+// may hide turn activity, so it rules the diagnosis out.
 function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, conversationId) {
-  if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity
+  if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity || parsed.sawMalformedEvent
     || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
   const notice = `conversation "${conversationId}" not found`;
   if (parsed.sawTerminalResult) {
-    return parsed.terminalResults === 1 && parsed.agyStatus === 'ERROR' && parsed.error === notice && parsed.numTurns === 0;
+    return parsed.terminalResults === 1 && parsed.agyStatus === 'ERROR' && parsed.terminalError === notice && parsed.numTurns === 0;
   }
   return String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
 }
@@ -868,8 +869,11 @@ export function createStreamParser() {
     agyStatus: null,
     finishedReason: null,
     error: null,
+    // The error of the last terminal result alone (null when it has none).
+    terminalError: null,
     numTurns: null,
     sawTurnActivity: false,
+    sawMalformedEvent: false,
   };
 
   function processLine(line) {
@@ -880,6 +884,7 @@ export function createStreamParser() {
       event = JSON.parse(line);
     } catch {
       state.warnings.push(`Malformed stream event at line ${lineNumber}`);
+      state.sawMalformedEvent = true;
       return;
     }
 
@@ -936,8 +941,11 @@ export function createStreamParser() {
         state.response,
       );
       state.usage = firstDefined(terminal.usage, terminal.stats, state.usage);
-      // Keep the error, status and turn count from the same terminal result.
-      state.error = extractStreamError(firstDefined(terminal.error, event.error));
+      // `error` keeps the last message any result gave, for the evidence and
+      // the warning; `terminalError` is this result's own, read with its
+      // status and turn count.
+      state.terminalError = extractStreamError(firstDefined(terminal.error, event.error));
+      if (state.terminalError !== null) state.error = state.terminalError;
       if (Array.isArray(terminal.denied_actions)) {
         state.deniedActions = normalizeDeniedActions(terminal.denied_actions);
       }
