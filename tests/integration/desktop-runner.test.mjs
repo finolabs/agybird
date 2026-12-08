@@ -820,6 +820,40 @@ test('taking over an abandoned app lock on its ended evidence retires that run\'
   assert.deepEqual(readdirSync(heldRuns), ['feedface.json']);
 });
 
+test('an ended run\'s record is retired before the takeover guard, without following links or reading FIFOs, and the guard keeps a second run out', { skip: process.platform === 'win32' }, () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
+  const path = join(directory, 'desktop.lock');
+  const runsDir = join(directory, 'desktop-runs');
+  mkdirSync(runsDir);
+  const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
+  writeFileSync(path, JSON.stringify(kept));
+  const matching = JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker });
+  writeFileSync(join(runsDir, 'feedface.json'), matching);
+  // A link to a matching record elsewhere, and a FIFO no one writes to: a scan
+  // that follows the one or reads the other would act through it or stall.
+  const outside = join(directory, 'outside.json');
+  writeFileSync(outside, matching);
+  symlinkSync(outside, join(runsDir, 'linked.json'));
+  assert.equal(spawnSync('mkfifo', [join(runsDir, 'pipe.json')]).status, 0);
+  const others = [];
+  const stale = () => {
+    // Under the guard the record is already gone: nothing is scanned here.
+    assert.equal(existsSync(join(runsDir, 'feedface.json')), false);
+    try {
+      acquireLock(path, Date.now() + 60_000, { pid: process.pid, ended: { ...kept }, runsDir });
+      others.push(process.pid);
+    } catch (error) {
+      if (error.reason !== 'locked') throw error;
+    }
+  };
+  acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { stale } });
+  assert.deepEqual(others, [], 'a second run took the lock while the first held the guard');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
+  assert.deepEqual(readdirSync(runsDir).sort(), ['linked.json', 'pipe.json']);
+  assert.equal(readFileSync(outside, 'utf8'), matching);
+  assert.equal(existsSync(`${path}.takeover`), false);
+});
+
 test('the lock is never written through a file planted at its temporary name', { skip: process.platform === 'win32' }, () => {
   const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
   const path = join(directory, 'desktop.lock');

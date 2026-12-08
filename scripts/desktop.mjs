@@ -7,7 +7,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -205,6 +205,34 @@ function takeGuard(guard) {
   }
 }
 
+// Removes the records of the run whose kept app lock `ended` shows done: those
+// with its pid and marker, of a run no longer alive. Such a record belongs to a
+// dead run, so this needs no lock. Only regular files are read: a link is not
+// followed and a FIFO or device is not opened for reading.
+function retireEndedRecords(runsDir, ended) {
+  let entries = [];
+  try {
+    entries = readdirSync(runsDir).filter((entry) => entry.endsWith('.json'));
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const recordPath = join(runsDir, entry);
+    let record = null;
+    let fd = null;
+    try {
+      fd = openSync(recordPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      if (!fstatSync(fd).isFile()) continue;
+      record = JSON.parse(readFileSync(fd, 'utf8'));
+    } catch {
+      continue;
+    } finally {
+      if (fd !== null) closeSync(fd);
+    }
+    if (record?.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) rmSync(recordPath, { force: true });
+  }
+}
+
 // One desktop run acts on the app at a time: they share one app and one
 // clipboard, and each holds this lock only while it acts (its start, then its
 // result). The lock is linked into place whole, never seen empty. A free place
@@ -213,7 +241,8 @@ function takeGuard(guard) {
 // then remove a lock another run has just taken, so at most one run holds it.
 // `hooks.stale` runs once a run holds the guard over a stale lock (tests only).
 // `ended` is an app lock the caller saw the app to be done with; taking it
-// over also removes that run's record from `runsDir`.
+// over also removes that run's record from `runsDir`, before the guard is
+// taken, so the guarded section stays short (re-read, recheck, remove, link).
 export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null, runsDir = null } = {}) {
   mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
   // `runs`: the holder is a run that acts in phases and gives the lock back
@@ -240,18 +269,15 @@ export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, en
     if (link()) return path;
     holder = readLock(path);
     if (holder === null) continue;
-    if (lockHeld(path, holder, ended) || !takeGuard(guard)) break;
+    if (lockHeld(path, holder, ended)) break;
+    // The evidence that frees a kept app lock also shows its run's turn
+    // ended: its record goes first, so no stop after the takeover strands it.
+    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended);
+    if (!takeGuard(guard)) break;
     try {
       hooks.stale?.();
       const again = readLock(path);
       if (again !== null && lockHeld(path, again, ended)) break;
-      // The evidence that frees a kept app lock also shows its run's turn
-      // ended: its record goes first, so no stop after the takeover strands it.
-      if (runsDir && again?.app === true && sameLock(again, ended)) {
-        for (const { path: recordPath, record } of readRecords(runsDir)) {
-          if (record.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) rmSync(recordPath, { force: true });
-        }
-      }
       rmSync(path, { force: true });
       if (link()) return path;
     } finally {
