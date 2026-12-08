@@ -828,7 +828,10 @@ test('an ended run\'s record is retired before the takeover guard, without follo
   const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
   writeFileSync(path, JSON.stringify(kept));
   const matching = JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker });
+  // A legacy-named record (an older runner's) and this version's own name for the dead run.
   writeFileSync(join(runsDir, 'feedface.json'), matching);
+  const invocation = runRecordPath(runsDir, kept.marker, kept.pid);
+  writeFileSync(invocation, matching);
   // A link to a matching record elsewhere, and a FIFO no one writes to: a scan
   // that follows the one or reads the other would act through it or stall.
   const outside = join(directory, 'outside.json');
@@ -837,8 +840,10 @@ test('an ended run\'s record is retired before the takeover guard, without follo
   assert.equal(spawnSync('mkfifo', [join(runsDir, 'pipe.json')]).status, 0);
   const others = [];
   const stale = () => {
-    // Under the guard the record is already gone: nothing is scanned here.
-    assert.equal(existsSync(join(runsDir, 'feedface.json')), false);
+    // Under the guard the dead invocation's own record is already gone: no
+    // scan runs here. The legacy-named one waits for the recheck under the guard.
+    assert.equal(existsSync(invocation), false);
+    assert.equal(existsSync(join(runsDir, 'feedface.json')), true);
     try {
       acquireLock(path, Date.now() + 60_000, { pid: process.pid, ended: { ...kept }, runsDir });
       others.push(process.pid);
@@ -877,6 +882,32 @@ test('retiring an ended run\'s record never removes the record a resumed run wit
     assert.notEqual(resumed, dead);
     assert.deepEqual(readdirSync(runsDir), [basename(resumed)]);
     assert.equal(JSON.parse(readFileSync(resumed, 'utf8')).pid, process.pid);
+  }
+});
+
+test('retiring an ended run\'s record never removes a legacy-named record a resumed older runner rewrote meanwhile', () => {
+  for (const deadName of ['feedface.json', null]) {
+    const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
+    const path = join(directory, 'desktop.lock');
+    const runsDir = join(directory, 'desktop-runs');
+    mkdirSync(runsDir);
+    const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
+    writeFileSync(path, JSON.stringify(kept));
+    const dead = deadName ? join(runsDir, deadName) : runRecordPath(runsDir, kept.marker, kept.pid);
+    writeFileSync(dead, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker }));
+    // An older runner, resumed on the same conversation, writes its record at
+    // the legacy name `<marker>.json` while the retirement pauses.
+    const legacy = join(runsDir, `${kept.marker}.json`);
+    let rewritten = false;
+    const retire = () => {
+      if (rewritten) return;
+      rewritten = true;
+      writeFileSync(legacy, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: process.pid, marker: kept.marker }));
+    };
+    acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { retire } });
+    assert.ok(rewritten, 'the retirement read the dead record');
+    assert.deepEqual(readdirSync(runsDir), [basename(legacy)]);
+    assert.equal(JSON.parse(readFileSync(legacy, 'utf8')).pid, process.pid);
   }
 });
 

@@ -102,7 +102,8 @@ function rowTitle(windowTitle, project) {
 // its own file (its marker, pid and random hex), so a resumed run, which
 // reuses its conversation's marker, never writes where an ended run's record
 // is being retired. Records are found by content, never by name; an earlier
-// version's `<marker>.json` is read and retired the same way.
+// version's `<marker>.json` is read the same way, and retired only under the
+// takeover guard, as a resumed older runner may rewrite it at that path.
 export function runRecordPath(runsDir, marker, pid = process.pid) {
   return join(runsDir, `${marker}-${pid}-${randomBytes(4).toString('hex')}.json`);
 }
@@ -226,17 +227,41 @@ function takeGuard(guard) {
   }
 }
 
+const endedRecord = (record, ended) => record.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record);
+
+// Whether a record's file is the one runRecordPath named for the ended run's
+// own invocation: `<marker>-<pid>-<8 hex>.json`, which only that dead process wrote.
+function invocationRecord(recordPath, ended) {
+  const prefix = `${ended.marker}-${ended.pid}-`;
+  const name = basename(recordPath);
+  return name.startsWith(prefix) && /^[0-9a-f]{8}\.json$/.test(name.slice(prefix.length));
+}
+
 // Removes the records of the run whose kept app lock `ended` shows done: those
-// with its pid and marker, of a run no longer alive. Such a record belongs to a
-// dead run, and its file to that run's invocation alone (runRecordPath), so
-// this needs no lock. Records are read as readRecords reads them.
-// `hooks.retire` runs after a matching record was read, before it is removed (tests only).
+// with its pid and marker, of a run no longer alive. A file named for that
+// dead run's invocation (runRecordPath) is its alone, so it goes here with no
+// lock. Any other matching file (an older runner's `<marker>.json`, which a
+// resumed older runner may rewrite at that same path) is only returned:
+// acquireLock removes it under the takeover guard. Records are read as
+// readRecords reads them.
+// `hooks.retire` runs after a matching record was read, before it is removed or set aside (tests only).
 function retireEndedRecords(runsDir, ended, hooks = {}) {
+  const deferred = [];
   for (const { path: recordPath, record } of readRecords(runsDir)) {
-    if (record.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record)) {
-      hooks.retire?.(recordPath);
-      rmSync(recordPath, { force: true });
-    }
+    if (!endedRecord(record, ended)) continue;
+    hooks.retire?.(recordPath);
+    if (invocationRecord(recordPath, ended)) rmSync(recordPath, { force: true });
+    else deferred.push(recordPath);
+  }
+  return deferred;
+}
+
+// The deferred records, read again as readRecords reads them, each removed
+// only if it still is the ended run's.
+function retireDeferredRecords(paths, ended) {
+  for (const recordPath of paths) {
+    const record = readRecordFile(recordPath);
+    if (record && endedRecord(record, ended)) rmSync(recordPath, { force: true });
   }
 }
 
@@ -250,7 +275,8 @@ function retireEndedRecords(runsDir, ended, hooks = {}) {
 // `hooks.retire` as retireEndedRecords says (tests only).
 // `ended` is an app lock the caller saw the app to be done with; taking it
 // over also removes that run's record from `runsDir`, before the guard is
-// taken, so the guarded section stays short (re-read, recheck, remove, link).
+// taken, so the guarded section stays short (re-read, recheck, remove, link);
+// a legacy-named record of it is removed under the guard, after the recheck.
 export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null, runsDir = null } = {}) {
   mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
   // `runs`: the holder is a run that acts in phases and gives the lock back
@@ -280,12 +306,14 @@ export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, en
     if (lockHeld(path, holder, ended)) break;
     // The evidence that frees a kept app lock also shows its run's turn
     // ended: its record goes first, so no stop after the takeover strands it.
-    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended, hooks);
+    const deferred = runsDir && holder.app === true && sameLock(holder, ended) ? retireEndedRecords(runsDir, ended, hooks) : [];
     if (!takeGuard(guard)) break;
     try {
       hooks.stale?.();
       const again = readLock(path);
       if (again !== null && lockHeld(path, again, ended)) break;
+      // A legacy-named record goes only while the same ended lock still stands.
+      if (deferred.length > 0 && sameLock(again, ended)) retireDeferredRecords(deferred, ended);
       rmSync(path, { force: true });
       if (link()) return path;
     } finally {
