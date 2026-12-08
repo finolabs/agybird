@@ -35,6 +35,7 @@ import { chooseModel, readQuota, TIERS } from './lib/quota.mjs';
 import { coveringLimits } from './lib/quota.mjs';
 import { processAlive, withJobLock } from './lib/jobs.mjs';
 import { assertTransportSupported, checkTransport, resolveTransport } from './lib/transport.mjs';
+import { callBridge } from './lib/desktop-bridge.mjs';
 // agybird:desktop-end
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -1025,6 +1026,16 @@ async function commandSetup(argv, env) {
     Object.assign(report, { transport: null, transportSource: 'invalid' });
     report.problems.push(`${error.message} Run setup with --transport cli or --transport desktop (with --here for this repository's config) to replace it.`);
   }
+  // On the CLI transport, say when the app the desktop transport drives is open.
+  // The probe reads the running app and its version; it presses nothing.
+  if (report.transport === 'cli' && process.platform === 'darwin') {
+    try {
+      const probe = await callBridge(['probe'], { env, timeoutMs: 10_000 });
+      report.desktop = { running: probe.pid !== null && probe.pid !== undefined, version: probe.version ?? null };
+    } catch {
+      report.desktop = { running: false, version: null };
+    }
+  }
   // agybird:desktop-end
   try {
     const binary = resolveAgyBinary(env);
@@ -1050,6 +1061,7 @@ async function commandSetup(argv, env) {
     // agybird:desktop-start
     `Transport: ${report.transport} (${report.transportSource})`,
     `Archive finished desktop conversations: ${report.archiveFinished ? 'on' : 'off'}`,
+    ...(report.desktop?.running ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop runs tasks in it (macOS, Accessibility needed)`] : []),
     // agybird:desktop-end
     ...report.limits.map((limit) => `Quota: ${limit.label} (${limit.window}) ${limit.remaining}%, resets ${localTime(limit.resetAt)}`),
     ...report.problems.map((problem) => `Problem: ${problem}`),

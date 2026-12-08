@@ -391,6 +391,16 @@ test('setup still reports when the transport config holds an unknown value', asy
   assert.ok(report.problems.some((problem) => /gui/.test(problem)));
 });
 
+test('setup on the CLI transport says when the Antigravity app is open for the desktop transport', { skip: process.platform !== 'darwin' }, async () => {
+  const context = workspace();
+  const report = json(await context.companion(['setup', '--json']));
+  assert.equal(report.transport, 'cli');
+  assert.equal(report.desktop.running, true);
+  assert.equal(report.desktop.version, context.fake().version);
+  const text = (await context.companion(['setup'])).stdout;
+  assert.match(text, /Desktop: Antigravity .* is open; setup --transport desktop runs tasks in it/);
+});
+
 // finolabs/agybird#62: archiving finished desktop conversations.
 test('setup --archive-finished on makes a finished desktop task archive its conversation', async () => {
   const context = workspace({ reply: 'done' });
