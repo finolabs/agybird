@@ -61,10 +61,14 @@ Allow-rule syntax, verified against `agy` 1.1.9 through 1.4.2. The rule names th
 | `command(git rev-parse)` | Shell commands by prefix; `git` matches `git add` but not `github`. |
 | `read_file(/path/to/file)` | Reading that file; a directory target allows reading anything inside it. |
 | `write_file(/path/to/file)` | Writing that path. |
-| `mcp(server/tool)` | One MCP tool. |
+| `mcp(server/tool)` | One MCP tool. A server-wide `mcp(server)` was reported not to match that server's tools (`agy` 1.5.26), so grant each tool, such as `mcp(lightpanda/goto)`. |
 | `read_url(example.com)` / `execute_url(127.0.0.1)` | Network reads and local URL execution. Since 1.1.28 reading a URL asks first by default, so a headless run needs a `read_url` rule. |
 
 `agy` 1.2.2 deprecated `unsandboxed(...)` rules and warns about them at startup; authorize the command with `command(...)` instead. The runner no longer accepts `unsandboxed` in `--grant`. A denial message can still read `permission check failed for unsandboxed "..."`; the rule it needs is the `command(...)` one the runner suggests.
+
+Repeat `--grant` once per rule. In zsh, build the arguments as an array (`grants=(--grant 'mcp(lightpanda/goto)' --grant 'mcp(lightpanda/html)')`, then `"${grants[@]}"`): an unquoted variable holding several flags reaches the runner as one word and fails with `Unknown option`.
+
+A local server is out of reach of Antigravity's agent: the `agy` 1.5.26 sandbox refused a browser MCP's connection to `127.0.0.1` (`CouldntConnect`) while the server answered on the same Mac. Review a local UI from screenshots or the source instead, or serve it at a public test URL the user controls.
 
 Targets are matched as regular expressions, so literal `.` must be escaped: `command(launchctl unload ~/Library/LaunchAgents/ing\.paperclip\.server\.plist)`.
 

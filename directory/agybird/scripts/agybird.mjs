@@ -332,6 +332,16 @@ export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
   return path;
 }
 
+// Removes the workspace's record only while it still names `conversationId`.
+export function forgetSession(cwd, conversationId, directory = STATE_DIRECTORY) {
+  if (readSession(cwd, directory) === conversationId) rmSync(sessionPath(cwd, directory), { force: true });
+}
+
+function conversationGone(parsed, stderr, conversationId) {
+  const notice = `conversation "${conversationId}" not found`;
+  return String(stderr ?? '').includes(notice) || String(parsed.error ?? '').includes(notice);
+}
+
 // Through a temporary file and a rename, so an interrupted write can never leave
 // a half-written file behind — which is what makes one unreadable in the first place.
 function writeJsonAtomically(path, value) {
@@ -1332,7 +1342,7 @@ export function killDeadline(timeout) {
 
 export function timeoutToMilliseconds(timeout) {
   const match = /^(\d+)(ms|s|m)$/.exec(timeout);
-  if (!match) throw new Error(`Invalid timeout: ${timeout}`);
+  if (!match) throw new Error(`Invalid timeout: ${timeout} (a whole number with ms, s or m, such as 90s or 25m)`);
   const factors = { ms: 1, s: 1_000, m: 60_000 };
   return Number(match[1]) * factors[match[2]];
 }
@@ -1536,6 +1546,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // before it could remove. The user is told, rather than it being fixed invisibly.
     const recovered = recoverAbandonedGrants(stateDirectory);
 
+    const fromRecord = options.conversation === undefined;
     const resumed = resolveSession(options, stateDirectory);
     if (resumed !== null) {
       options.conversation = resumed;
@@ -1597,6 +1608,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       options,
     });
 
+    // agy 1.5.x ends at once, exit 1, when the resumed conversation no longer
+    // exists (deleted, or `agy conversations clean`); before, it started a new
+    // one. A recorded one is forgotten so the next run does not fail the same way;
+    // one the caller named is theirs to change.
+    if (fromRecord && resumed !== null && conversationGone(parsed, execution.stderr, resumed)) {
+      forgetSession(options.cwd, resumed, stateDirectory);
+      outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `The conversation recorded for this workspace (${resumed}) no longer exists in agy; the record is cleared, so the next run starts a new conversation.`] };
+    }
     if (execution.timedOut) {
       outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `agy timed out and was stopped ${killGrace(options.timeout)}ms after the ${options.timeout} print timeout`] };
     }
