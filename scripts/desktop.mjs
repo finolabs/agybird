@@ -890,7 +890,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       // A cut-off read is no evidence: the run may lie past the cut. The app
       // may have renamed the conversation since the lock recorded it (2.36),
       // so a titled conversation showing the run's own message is its own.
-      if (shown.truncated !== true && shown.title !== null && shown.title !== UNTITLED && shown.own === true && shown.running === false && !shown.dialog) ended = abandoned;
+      // 2.38's step-only frame (`pending`: steps, no reply, no error yet) shows
+      // no run, yet the turn has not ended: only a reply or an error ends it.
+      const idle = shown.running === false && !shown.dialog && shown.pending !== true;
+      if (shown.truncated !== true && shown.title !== null && shown.title !== UNTITLED && shown.own === true && idle) ended = abandoned;
       // Or, only when a whole read shows another conversation (neither the
       // kept one's title nor its run's message, which would be stronger
       // evidence either way), the sidebar lists the kept conversation alone
@@ -898,7 +901,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       // The kept conversation itself on screen with its own message not
       // loaded (a long one shows its last 50 steps) counts only while it shows
       // no run and no prompt.
-      const elsewhere = shown.truncated !== true && shown.title !== null && (shown.title !== abandoned.conversation ? shown.own !== true : shown.running === false && !shown.dialog);
+      const elsewhere = shown.truncated !== true && shown.title !== null && (shown.title !== abandoned.conversation ? shown.own !== true : idle);
       const project = typeof abandoned.project === 'string' && abandoned.project ? abandoned.project : null;
       if (!ended && elsewhere && project && isProjectTitle(abandoned.conversation, project)) {
         let side = null;

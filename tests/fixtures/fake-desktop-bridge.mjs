@@ -207,10 +207,21 @@ function listed() {
 // A conversation's controls once sent: the reply with its response actions
 // (Copy) and Stop execution.
 function controls() {
-  if (!state.sent) return [];
+  // earlier.stepOnly: the earlier conversation shows 2.38's step-only frame;
+  // earlier.reply: it shows a finished reply with its response actions.
+  if (!state.sent && !state.earlier?.stepOnly && state.earlier?.reply === undefined) return [];
+  if (!state.sent && state.earlier.reply !== undefined && !state.earlier.stepOnly) {
+    return [
+      { depth: 2, role: 'AXHeading', label: 'Agent said' },
+      { depth: 2, role: 'AXGroup', label: '' },
+      { depth: 3, role: 'AXStaticText', label: '', value: String(state.earlier.reply) },
+      { depth: 2, role: 'AXGroup', label: 'Response actions' },
+      { depth: 3, role: 'AXButton', label: 'Copy' },
+    ];
+  }
   // 2.38 between a turn's steps and its reply or error: `Agent said` and a
   // `Worked for` step group only.
-  if (state.stepOnlyNow) {
+  if (state.stepOnlyNow || !state.sent) {
     return [
       { depth: 2, role: 'AXHeading', label: 'Agent said' },
       { depth: 2, role: 'AXGroup', label: '' },
@@ -232,7 +243,9 @@ function controls() {
   return [
     { depth: 2, role: 'AXHeading', label: 'Agent said' },
     { depth: 2, role: 'AXGroup', label: '' },
-    { depth: 3, role: 'AXStaticText', label: '', value: String(currentReply() ?? '') },
+    // imageReply: a finished reply with no text on screen (an image); Copy
+    // still gives it as written (`reply`).
+    state.imageReply ? { depth: 3, role: 'AXImage', label: 'diagram.png' } : { depth: 3, role: 'AXStaticText', label: '', value: String(currentReply() ?? '') },
     { depth: 2, role: 'AXGroup', label: 'Response actions' },
     { depth: 3, role: 'AXButton', label: 'Copy' },
     { depth: 2, role: 'AXButton', label: 'Stop execution' },
@@ -458,11 +471,14 @@ function answer() {
       // Read before the count drops, as the app shows it during this read.
       const shownTitle = title();
       let own;
+      let pending;
+      let shownReply;
       try {
         if (args[0] !== undefined) own = decisions.ownConversation(screenNodes(false), args[0]);
         // As desktop-ax.js reads them: only inside the one titled conversation.
         decisions.running(screenNodes(true));
-        decisions.reply(screenNodes(true));
+        shownReply = decisions.reply(screenNodes(true));
+        pending = decisions.replyPending(screenNodes(true));
         decisions.dialogs(screenNodes(true));
       } catch (error) {
         return { error: error.message };
@@ -483,7 +499,7 @@ function answer() {
       if (running && !state.stuck) state.runningPolls -= 1;
       let reply = null;
       if (lagging || dialog) reply = state.replyBeforeDialog ?? null;
-      else if (state.sent && !running) reply = currentReply();
+      else if (state.sent && !running) reply = state.imageReply ? shownReply : currentReply();
       // agentError: the app shows an error where the reply goes.
       if (state.sent && !running && state.agentError) reply = null;
       // stepOnlyPolls: snapshots once the run stops that show only the turn's
@@ -496,6 +512,7 @@ function answer() {
         try {
           reply = decisions.reply(screenNodes(true));
           agentError = decisions.agentError(screenNodes(true));
+          pending = decisions.replyPending(screenNodes(true));
         } finally {
           delete state.stepOnlyNow;
         }
@@ -515,6 +532,7 @@ function answer() {
         sendable: !running && !dialog,
         dialog,
         reply,
+        pending,
         ...(own === undefined ? {} : { own }),
       };
     }

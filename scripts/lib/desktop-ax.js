@@ -302,10 +302,27 @@ function chooseComposer(nodes, expected, control) {
 
 // The last reply in the conversation on screen: the groups after the last
 // `Agent said` heading, at the heading's own depth, up to the response actions
-// that follow (replyEnd); null until the first of them is a group, and while
-// they hold no text at all: 2.38 shows the turn's steps (`Worked for 5s`)
-// before its reply or its Error button, and that is no finished reply.
+// that follow (replyEnd); null until the first of them is a group. 2.38 shows
+// the turn's steps (`Worked for 5s`) before its reply or its Error button: a
+// reply with no text and no response actions of its own is that step-only
+// frame, no finished reply (null). With its response actions it is finished,
+// even with no text (an image): '' then, and Copy gives it as written.
 function reply(nodes, read) {
+  const found = lastReply(nodes, read);
+  return found && found.state === 'reply' ? found.text : null;
+}
+
+// Whether the last reply is the 2.38 step-only frame: `Agent said`, step
+// groups, and no text, no Error button and no response actions yet. The turn
+// has not ended there, whatever the Stop button says.
+function replyPending(nodes, read) {
+  const found = lastReply(nodes, read);
+  return Boolean(found && found.state === 'pending');
+}
+
+// { state: 'error' | 'pending' | 'reply', text } of the last reply, or null
+// while there is none.
+function lastReply(nodes, read) {
   const textOf = read || readNode;
   const headings = withinConversation(nodes, (node) => node.role === 'AXHeading' && node.label === 'Agent said', 'Agent said');
   if (headings.length === 0) return null;
@@ -313,13 +330,15 @@ function reply(nodes, read) {
   const depth = nodes[heading].depth;
   const start = subtreeEnd(nodes, heading);
   if (start >= nodes.length || nodes[start].depth !== depth || nodes[start].role !== 'AXGroup') return null;
-  if (errorButton(nodes) >= 0) return null;
+  if (errorButton(nodes) >= 0) return { state: 'error', text: null };
   const end = replyEnd(nodes, heading, nodes.length);
   const lines = [];
   for (let index = start; index < end; index += 1) {
     if (nodes[index].role === 'AXStaticText') lines.push(textOf(nodes[index]));
   }
-  return lines.length > 0 ? lines.join('\n') : null;
+  if (lines.length > 0) return { state: 'reply', text: lines.join('\n') };
+  const actions = end < nodes.length && nodes[end].depth === depth && nodes[end].role === 'AXGroup' && nodes[end].label === 'Response actions';
+  return actions ? { state: 'reply', text: '' } : { state: 'pending', text: null };
 }
 
 // The error the app shows in place of the last reply (2.36 draws it as a
@@ -801,6 +820,8 @@ function snapshot(nodes) {
     sendable: Boolean(find(nodes, 'AXButton', 'Send message')),
     dialog: dialogs(nodes, staticText).map((prompt) => ({ question: prompt.question, options: prompt.options, permission: prompt.permission }))[0] || null,
     reply: reply(nodes, staticText),
+    // 2.38's step-only frame: the turn has not ended, though nothing runs.
+    pending: replyPending(nodes, staticText),
     agent_error: agentError(nodes),
   };
 }

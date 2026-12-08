@@ -265,6 +265,26 @@ test('a 2.38 step-only frame (a worked-for step, no reply text, no error yet) is
   );
   assert.equal(reply(nodes), null);
   assert.equal(agentError(nodes), null);
+  assert.equal(loadAxDecisions().replyPending(nodes), true, 'the step-only frame is pending');
+});
+
+test('a finished reply with no text (an image) but its own response actions is a reply, and Copy is found in them', () => {
+  const { reply: readReply, replyPending } = loadAxDecisions();
+  const nodes = bare(TITLE,
+    node(2, 'AXHeading', 'You said'),
+    node(3, 'AXStaticText', '', `Draw a diagram.\n${MARK}`),
+    node(2, 'AXHeading', 'Agent said'),
+    node(3, 'AXStaticText', '', 'Agent said'),
+    node(2, 'AXGroup'),
+    node(3, 'AXButton', 'Worked for 5s'),
+    node(2, 'AXGroup'),
+    node(3, 'AXImage', 'diagram.png'),
+    node(2, 'AXGroup', 'Response actions'),
+    node(3, 'AXButton', 'Copy'),
+  );
+  assert.equal(readReply(nodes), '', 'a finished reply with no text is complete, its text empty');
+  assert.equal(replyPending(nodes), false);
+  assert.equal(nodes[chooseCopy(nodes, TITLE, NONCE)].label, 'Copy');
 });
 
 test('a single conversation pane still yields its dialog, Stop, Copy and reply, all inside it', () => {

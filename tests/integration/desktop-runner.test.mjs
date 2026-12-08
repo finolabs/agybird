@@ -1539,6 +1539,29 @@ test('on a sidebar with no status groups (2.38), the evidence that frees a kept 
   assert.equal(readdirSync(runs(other)).length, 5);
 });
 
+test('a 2.38 step-only frame of a kept conversation keeps its app lock and its run\'s record; a later reply frees both', async () => {
+  const context = setup({ earlier: { title: TITLE, running: false, message: OWN, stepOnly: true }, sidebarUngrouped: true });
+  appLock(context, Date.now() + 60 * 60_000);
+  const runs = join(context.stateDir, 'desktop-runs');
+  mkdirSync(runs, { recursive: true });
+  const record = join(runs, `${NONCE}.json`);
+  writeFileSync(record, JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true }));
+  const first = (await run(context)).envelope;
+  assert.equal(first.evidence.blocked_reason, 'locked', first.warnings.join(' | '));
+  assert.ok(!names(context).includes('send'));
+  assert.equal(JSON.parse(readFileSync(lockFile(context), 'utf8')).app, true);
+  assert.ok(existsSync(record), 'the step-only frame retires no record');
+  // The turn's reply arrives, with its response actions: that ends it.
+  const stateFile = context.env.AGYBIRD_FAKE_DESKTOP_STATE;
+  const fake = context.fake();
+  fake.earlier = { title: TITLE, running: false, message: OWN, reply: 'All done.' };
+  writeFileSync(stateFile, JSON.stringify(fake));
+  const second = (await run(context)).envelope;
+  assert.equal(second.status, 'success', second.warnings.join(' | '));
+  assert.equal(existsSync(record), false, 'the terminal frame retires the record');
+  assertCleanedUp(context);
+});
+
 test('the whole recovery path neither follows a linked record nor stalls on a FIFO in the runs folder', { skip: process.platform === 'win32', timeout: 60_000 }, async () => {
   const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
   appLock(context, Date.now() + 60 * 60_000);
@@ -1864,6 +1887,15 @@ test('a 2.38 step-only frame (Agent said, then Worked for, no reply and no error
   assert.equal(second.status, 'success', second.warnings.join(' | '));
   assert.equal(second.response, 'Done after steps.');
   assert.ok(replied.fake().stepOnlyShown >= 2, 'the step-only frame was read first');
+});
+
+test('a finished reply with no text on screen (an image) but its own response actions ends the turn: Copy is pressed and the run succeeds', async () => {
+  const context = setup({ runningPolls: 1, imageReply: true, reply: '![diagram](diagram.png)' });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.ok(names(context).includes('copy-reply'), 'Copy was pressed');
+  assert.equal(envelope.response, '![diagram](diagram.png)');
+  assertCleanedUp(context);
 });
 
 // Guards from the controls research (2026-11-28).
