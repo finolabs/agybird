@@ -251,6 +251,37 @@ test('a finished write survives a release that fails', { skip: process.platform 
   assert.equal(result, true, 'the release failure does not replace the result');
 });
 
+test('a session contender removes the generation it published below the lock', (t) => {
+  const { lockFolder } = sessionLockFixture(t);
+  writeFileSync(join(lockFolder, '0.json'), JSON.stringify({ pid: 111111 }));
+  const DEE = 444444;
+  let raced = false;
+  let deeLive = true;
+  let belowLeft = null;
+  const isRunning = (pid) => {
+    if (pid === 111111 && !raced) {
+      raced = true;
+      // Many writes later: a live holder at generation 40, older ones pruned.
+      for (let n = 1; n < 40; n += 1) writeFileSync(join(lockFolder, `${n}.json`), JSON.stringify({ released: true }));
+      writeFileSync(join(lockFolder, '40.json'), JSON.stringify({ pid: DEE }));
+      for (let n = 0; n < 20; n += 1) rmSync(join(lockFolder, `${n}.json`), { force: true });
+      return false;
+    }
+    if (pid === DEE && deeLive) {
+      deeLive = false;
+      // Checked before a later acquisition prunes old generations anyway.
+      belowLeft = readdirSync(lockFolder).includes('1.json');
+      return true;
+    }
+    return false;
+  };
+  let ran = false;
+  assert.equal(withSessionLock(lockFolder, () => { ran = true; }, isRunning), true);
+  assert.equal(ran, true);
+  assert.equal(belowLeft, false, 'the generation published below the lock is removed at once');
+  assert.equal(JSON.parse(readFileSync(join(lockFolder, '41.json'), 'utf8')).released, true);
+});
+
 test('a released generation lets the next writer or forgetter in without losing a newer record', (t) => {
   const { directory, workspace, session, lockFolder } = sessionLockFixture(t);
   assert.equal(writeSession(workspace, 'conv-1', directory), session.path);

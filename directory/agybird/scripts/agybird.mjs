@@ -560,7 +560,7 @@ function acquireGenerationLock(folder, owner, isRunning, options = {}) {
       // A contender that saw an old generation may publish below the lock after
       // older generations were pruned; it holds the lock only if it is highest.
       if (currentGenerationLock(folder)?.generation !== next) {
-        if (options.preserveGrantRecovery) rmSync(path, { force: true });
+        rmSync(path, { force: true });
         continue;
       }
       // Generation numbers are never reused: release marks a generation
