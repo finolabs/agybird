@@ -17,7 +17,6 @@ Agybird triggers only when you ask for Agybird, `agy`, or Antigravity CLI by nam
 ## What Agybird stores on your machine
 
 - `~/.agybird/sessions/`: one file per workspace with the workspace path and the Antigravity conversation id, so a follow-up resumes the same conversation. It never records prompts or results. Deleting a file only makes the next run start a new conversation.
-- `~/.agybird/session-locks/<workspace>/`: small numbered files with the process id and release state. They serialize changes to the session record. Only the latest twenty or so generations are kept.
 - `~/.agybird/grant-locks/<workspace>/`: the grant lock, one small numbered file per grant you approve holding the run's process id and conversation id; a finished grant's file is marked released and kept, and only the latest twenty or so are kept.
 - `~/.agybird/active-runs/<workspace>/`: one small file per running run with its process ids and conversation id, so a grant never reaches another conversation; it is removed when the run ends, and a file left by a killed run is discarded once its processes are gone.
 - A grant you approve with `--grant` is written to Antigravity's own project configuration and, with the default `once` scope, removed again when the run ends.

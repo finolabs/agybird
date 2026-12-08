@@ -308,90 +308,39 @@ function sessionKey(cwd) {
 // read, merged and rewritten, so two runs finishing at the same moment could
 // drop each other's entry, and a single unreadable file cost every workspace its
 // session. Separate files make both impossible: a run only ever touches its own.
-function workspaceDigest(workspace) {
-  return createHash('sha256').update(workspace).digest('hex').slice(0, 32);
+function workspaceDigest(cwd) {
+  return createHash('sha256').update(sessionKey(cwd)).digest('hex').slice(0, 32);
 }
 
-// Pin the record and its lock together, even if the workspace path later
-// resolves elsewhere.
-export function sessionRecord(cwd, directory = STATE_DIRECTORY) {
-  const workspace = sessionKey(cwd);
-  const digest = workspaceDigest(workspace);
-  return {
-    workspace,
-    path: join(directory, 'sessions', `${digest}.json`),
-    lockFolder: join(directory, 'session-locks', digest),
-  };
+function sessionPath(cwd, directory) {
+  return join(directory, 'sessions', `${workspaceDigest(cwd)}.json`);
 }
 
-export function readSession(cwd, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
-  const record = readJsonOrNull(session.path);
+export function readSession(cwd, directory = STATE_DIRECTORY) {
+  const record = readJsonOrNull(sessionPath(cwd, directory));
   // The workspace is stored alongside the id so a digest collision cannot hand
   // one workspace another's conversation.
-  if (record?.workspace !== session.workspace) return null;
+  if (record?.workspace !== sessionKey(cwd)) return null;
   const recorded = record?.conversation;
   return typeof recorded === 'string' && recorded !== '' ? recorded : null;
 }
 
-const SESSION_LOCK_WAIT_MS = 2_000;
-
-// Serializes writes with compare-and-delete. Waits briefly for a live holder
-// to release; a holder counts as live only within the bounds in holderOf.
-export function withSessionLock(folder, action, isRunning = processIsRunning) {
-  const deadline = Date.now() + SESSION_LOCK_WAIT_MS;
-  const wait = new Int32Array(new SharedArrayBuffer(4));
-  for (;;) {
-    const lock = acquireGenerationLock(folder, { pid: process.pid }, isRunning);
-    if (lock) {
-      try {
-        action();
-        return true;
-      } finally {
-        // A failed release must not replace the result of a finished action;
-        // a generation left behind is superseded once it ages out.
-        try {
-          releaseGrantLock(lock);
-        } catch {
-          // nothing more can be done here
-        }
-      }
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return false;
-    Atomics.wait(wait, 0, 0, Math.min(20, remaining));
-  }
-}
-
-// The record's path, or null when its lock could not be taken.
-export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
-  mkdirSync(dirname(session.path), { recursive: true });
-  const written = withSessionLock(session.lockFolder, () => {
-    writeJsonAtomically(session.path, { workspace: session.workspace, conversation: conversationId });
-  });
-  return written ? session.path : null;
-}
-
-// Removes the workspace's record only while it still names `conversationId`.
-// True only when it was removed.
-export function forgetSession(cwd, conversationId, directory = STATE_DIRECTORY, session = sessionRecord(cwd, directory)) {
-  mkdirSync(dirname(session.path), { recursive: true });
-  let removed = false;
-  withSessionLock(session.lockFolder, () => {
-    if (readSession(cwd, directory, session) !== conversationId) return;
-    rmSync(session.path, { force: true });
-    removed = true;
-  });
-  return removed;
+export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
+  const path = sessionPath(cwd, directory);
+  mkdirSync(dirname(path), { recursive: true });
+  writeJsonAtomically(path, { workspace: sessionKey(cwd), conversation: conversationId });
+  return path;
 }
 
 // Only a complete startup failure can show that a conversation is gone.
-// Use stderr for older streams that have no structured terminal result.
+// The structured evidence must come from the only terminal result; stderr is
+// used only for older streams that have none.
 function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, conversationId) {
   if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity
     || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
   const notice = `conversation "${conversationId}" not found`;
   if (parsed.sawTerminalResult) {
-    return parsed.agyStatus === 'ERROR' && parsed.error === notice && parsed.numTurns === 0;
+    return parsed.terminalResults === 1 && parsed.agyStatus === 'ERROR' && parsed.error === notice && parsed.numTurns === 0;
   }
   return String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
 }
@@ -437,19 +386,21 @@ export function clearGrantJournal(path) {
 // and cannot be deleted afterwards, because a conversation stays bound to its
 // project for good. Excluding the other conversation for the length of the grant
 // leaves nothing behind instead.
-// A live grant in the earlier single-file layout still counts as held.
+// The lock is a series of generations, <n>.json in one folder per workspace;
+// the highest generation is the lock. A run takes it by publishing the next
+// generation, which only one run can do, so a lock is never deleted to be taken:
+// a dead holder is simply superseded. Earlier versions used one file per
+// workspace, which still counts as generation 0.
 function grantLockFolder(cwd, directory) {
-  return join(directory, 'grant-locks', workspaceDigest(sessionKey(cwd)));
+  return join(directory, 'grant-locks', workspaceDigest(cwd));
 }
 
 function legacyGrantLockPath(cwd, directory) {
-  return join(directory, 'grant-locks', `${workspaceDigest(sessionKey(cwd))}.json`);
+  return join(directory, 'grant-locks', `${workspaceDigest(cwd)}.json`);
 }
 
-// Both locks use numbered files in a per-workspace folder. The highest
-// generation is the lock. A dead holder is superseded by publishing the next
-// generation exclusively, not by deleting the current one.
-function currentGenerationLock(folder) {
+function currentGrantLock(cwd, directory) {
+  const folder = grantLockFolder(cwd, directory);
   let generation = -1;
   try {
     for (const name of readdirSync(folder)) {
@@ -501,18 +452,8 @@ function publishExclusive(path, content) {
   return true;
 }
 
-// Grant locks retain their existing recovery window for unreadable files.
-const UNREADABLE_GRANT_LOCK_MS = 60_000;
-// A session generation is held only for one atomic write or removal, so these
-// bounds sit far beyond any real holder and beyond the 2 s a contender waits.
-// One that cannot be read or names no pid is mid-publish for that long at most.
-const UNREADABLE_SESSION_LOCK_MS = 10_000;
-// Node has no cheap, portable way to read another process's start time (macOS
-// has no /proc, and spawning ps on every check is too heavy), so a reused pid
-// cannot be told from the original holder. A pid holder therefore counts as
-// live only while its generation is younger than this; past it, the holder is
-// a dead run whose pid was reused or a stopped process, and is superseded.
-const SESSION_HOLDER_MAX_MS = 60_000;
+// A lock that cannot be read is treated as held until it is this old.
+const UNREADABLE_LOCK_MS = 60_000;
 const HELD = Object.freeze({ pid: null, conversation: null });
 // Released generations kept below the lock, so a slow contender meets EEXIST.
 const KEPT_GENERATIONS = 20;
@@ -523,28 +464,28 @@ function lockIsLive(holder, isRunning) {
 
 // What the current generation says: its live holder, HELD while it cannot be
 // read yet, or null when the lock is free. Reading never changes anything.
-function holderOf(current, isRunning, { preserveGrantRecovery = false } = {}) {
+function holderOf(current, isRunning) {
   if (!current) return null;
   const holder = readJsonOrNull(current.path);
   if (holder?.released === true) return null;
-  if (!preserveGrantRecovery) {
-    const stat = statOrNull(current.path);
-    const age = stat ? Date.now() - stat.mtimeMs : Infinity;
-    if (!(Number.isInteger(holder?.pid) && holder.pid > 0)) return age < UNREADABLE_SESSION_LOCK_MS ? HELD : null;
-    return age < SESSION_HOLDER_MAX_MS && isRunning(holder.pid) ? holder : null;
-  }
   if (lockIsLive(holder, isRunning)) return holder;
   if (holder) return null;
   const stat = statOrNull(current.path);
-  return stat && Date.now() - stat.mtimeMs < UNREADABLE_GRANT_LOCK_MS ? HELD : null;
+  return stat && Date.now() - stat.mtimeMs < UNREADABLE_LOCK_MS ? HELD : null;
 }
 
-function acquireGenerationLock(folder, owner, isRunning, options = {}) {
+// The holder of a live grant in this workspace, or null when the lock is free.
+export function liveGrantLock(cwd, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
+  return legacyHolder(cwd, directory, isRunning) ?? holderOf(currentGrantLock(cwd, directory), isRunning);
+}
+
+export function acquireGrantLock(cwd, conversationId, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
+  const folder = grantLockFolder(cwd, directory);
   mkdirSync(folder, { recursive: true });
-  const content = JSON.stringify(owner, null, 1);
+  const content = JSON.stringify({ pid: process.pid, conversation: conversationId ?? null }, null, 1);
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const current = currentGenerationLock(folder);
-    if (options.legacyHolder?.() || holderOf(current, isRunning, options)) return null;
+    const current = currentGrantLock(cwd, directory);
+    if (legacyHolder(cwd, directory, isRunning) || holderOf(current, isRunning)) return null;
     const next = (current?.generation ?? -1) + 1;
     const path = join(folder, `${next}.json`);
     let published;
@@ -559,7 +500,7 @@ function acquireGenerationLock(folder, owner, isRunning, options = {}) {
     if (published) {
       // A contender that saw an old generation may publish below the lock after
       // older generations were pruned; it holds the lock only if it is highest.
-      if (currentGenerationLock(folder)?.generation !== next) {
+      if (currentGrantLock(cwd, directory)?.generation !== next) {
         rmSync(path, { force: true });
         continue;
       }
@@ -579,29 +520,10 @@ function acquireGenerationLock(folder, owner, isRunning, options = {}) {
 
 // Marks the holder's own generation released. Deleting it would let a slower
 // contender publish the same generation number again.
-function releaseGenerationLock(path) {
-  writeJsonAtomically(path, { released: true, pid: process.pid });
-}
-
-// The holder of a live grant in this workspace, or null when the lock is free.
-export function liveGrantLock(cwd, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
-  return legacyHolder(cwd, directory, isRunning)
-    ?? holderOf(currentGenerationLock(grantLockFolder(cwd, directory)), isRunning, { preserveGrantRecovery: true });
-}
-
-export function acquireGrantLock(cwd, conversationId, directory = STATE_DIRECTORY, isRunning = processIsRunning) {
-  return acquireGenerationLock(
-    grantLockFolder(cwd, directory),
-    { pid: process.pid, conversation: conversationId ?? null },
-    isRunning,
-    { legacyHolder: () => legacyHolder(cwd, directory, isRunning), preserveGrantRecovery: true },
-  );
-}
-
 export function releaseGrantLock(path) {
   if (!path) return;
   try {
-    releaseGenerationLock(path);
+    writeJsonAtomically(path, { released: true, pid: process.pid });
   } catch {
     rmSync(path, { force: true });
   }
@@ -612,7 +534,7 @@ export function releaseGrantLock(path) {
 // read, so of a run and a grant starting together at least one sees the other:
 // a run on another conversation can never start while that rule is applied.
 function runRegistry(cwd, directory) {
-  return join(directory, 'active-runs', workspaceDigest(sessionKey(cwd)));
+  return join(directory, 'active-runs', workspaceDigest(cwd));
 }
 
 // `expiresAt` bounds how long a record whose provider may be starting keeps a
@@ -719,10 +641,10 @@ export function recoverAbandonedGrants(directory = STATE_DIRECTORY, isRunning = 
 
 // Explicit beats implicit: a caller naming a conversation, or asking for a new
 // one, always overrides what the runner has recorded.
-export function resolveSession(options, directory = STATE_DIRECTORY, session = undefined) {
+export function resolveSession(options, directory = STATE_DIRECTORY) {
   if (options.conversation !== undefined) return options.conversation;
   if (options.newSession) return null;
-  return readSession(options.cwd, directory, session);
+  return readSession(options.cwd, directory);
 }
 
 // agy 1.4.2 matches a project `command(...)` allow-rule literally unless its
@@ -942,6 +864,7 @@ export function createStreamParser() {
     usage: null,
     deniedActions: [],
     sawTerminalResult: false,
+    terminalResults: 0,
     agyStatus: null,
     finishedReason: null,
     error: null,
@@ -993,6 +916,7 @@ export function createStreamParser() {
 
     if (eventName === 'result') {
       state.sawTerminalResult = true;
+      state.terminalResults += 1;
       state.agyStatus = String(firstDefined(
         terminal.status,
         terminal.subtype,
@@ -1628,8 +1552,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const recovered = recoverAbandonedGrants(stateDirectory);
 
     const fromRecord = options.conversation === undefined;
-    const session = sessionRecord(options.cwd, stateDirectory);
-    const resumed = resolveSession(options, stateDirectory, session);
+    const resumed = resolveSession(options, stateDirectory);
     if (resumed !== null) {
       options.conversation = resumed;
     }
@@ -1683,8 +1606,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // exists (deleted, or `agy conversations clean`); before, it started a new
     // one. Its result still names that conversation, so it is never recorded.
     const gone = resumed !== null && conversationGone(parsed, execution, resumed);
-    const unrecorded = !gone && parsed.conversationId && !options.noRecord
-      && writeSession(options.cwd, parsed.conversationId, stateDirectory, session) === null;
+    // Last writer wins, as before; resuming the recorded id leaves it as it is.
+    const unchanged = fromRecord && parsed.conversationId === resumed;
+    if (!gone && !unchanged && parsed.conversationId && !options.noRecord) {
+      writeSession(options.cwd, parsed.conversationId, stateDirectory);
+    }
     let outcome = classifyOutcome({
       parsed,
       exitCode: execution.exitCode,
@@ -1693,17 +1619,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       options,
     });
 
-    if (unrecorded) {
-      outcome = { ...outcome, warnings: [...outcome.warnings, `Conversation ${parsed.conversationId} was not recorded for this workspace because another run holds its record; pass --conversation to resume it. If no other run is active, remove the lock folder ${session.lockFolder}.`] };
-    }
-    // A recorded conversation agy no longer has is forgotten so the next run does
-    // not fail the same way; one the caller named is theirs to change.
-    if (gone && fromRecord) {
-      const cleared = forgetSession(options.cwd, resumed, stateDirectory, session);
-      const result = cleared
-        ? 'the record is cleared, so the next run starts a new conversation.'
-        : 'the record was not cleared (another run replaced or holds it); pass --new-session if the next run fails the same way.';
-      outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `The conversation recorded for this workspace (${resumed}) no longer exists in agy; ${result}`] };
+    // The record is left as it is: starting over is the user's call.
+    if (gone) {
+      const warning = fromRecord
+        ? `The conversation recorded for this workspace (${resumed}) no longer exists in agy; rerun with --new-session to start a new one.`
+        : `The conversation ${resumed} passed with --conversation does not exist in agy.`;
+      outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, warning] };
     }
     if (execution.timedOut) {
       outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `agy timed out and was stopped ${killGrace(options.timeout)}ms after the ${options.timeout} print timeout`] };

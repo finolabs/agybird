@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -41,12 +41,6 @@ if (prompt === '/usage') {
 // agy 1.5.x: an unknown --conversation ends at once, exit 1, before any session.
 if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conversation')) {
   const id = process.argv[process.argv.indexOf('--conversation') + 1];
-  // Lets a test replace the session record while this run is still going.
-  const hook = join(process.cwd(), 'fake-agy-record.json');
-  if (existsSync(hook)) {
-    const { path, record } = JSON.parse(readFileSync(hook, 'utf8'));
-    writeFileSync(path, JSON.stringify(record));
-  }
   const notice = `conversation "${id}" not found`;
   process.stderr.write(`error: ${notice}\n`);
   if (prompt.includes('HANG')) {
@@ -54,20 +48,19 @@ if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conver
   } else if (prompt.includes('OVERFLOW')) {
     await new Promise((resolve) => process.stderr.write('x'.repeat(16 * 1024 * 1024), resolve));
   } else if (!prompt.includes('STDERR_ONLY')) {
-    const multiple = prompt.includes('MULTIPLE_RESULTS');
-    if (multiple) {
-      emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', error: notice, num_turns: 1 } });
-    }
-    emit({
+    const result = {
       event: 'result',
       result: {
         conversation_id: id,
         status: prompt.includes('SUCCESS_RESULT') ? 'SUCCESS' : 'ERROR',
-        ...(multiple ? {} : { error: prompt.includes('DIFFERENT_ERROR') ? 'other failure' : notice }),
+        error: prompt.includes('DIFFERENT_ERROR') ? 'other failure' : notice,
         ...(prompt.includes('MISSING_TURNS') ? {} : { num_turns: 0 }),
         finished_reason: prompt.includes('PRINT_TIMEOUT') ? 'print_timeout' : 'error',
       },
-    });
+    };
+    // Two results that each look gone on their own.
+    if (prompt.includes('MULTIPLE_RESULTS')) emit(result);
+    emit(result);
   }
   process.exit(1);
 }
