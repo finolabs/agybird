@@ -399,6 +399,13 @@ test('setup on the CLI transport says when the Antigravity app is open for the d
   assert.equal(report.desktop.version, context.fake().version);
   const text = (await context.companion(['setup'])).stdout;
   assert.match(text, /Desktop: Antigravity .* is open; setup --transport desktop runs tasks in it/);
+  assert.doesNotMatch(text, /--here/);
+  // A workspace setting pinned to cli outranks the global one: only --here switches it.
+  const pinned = workspace();
+  assert.equal((await pinned.companion(['setup', '--transport', 'cli', '--here'])).code, 0);
+  const pinnedReport = json(await pinned.companion(['setup', '--json']));
+  assert.deepEqual([pinnedReport.transport, pinnedReport.transportSource], ['cli', 'workspace']);
+  assert.match((await pinned.companion(['setup'])).stdout, /Desktop: Antigravity .* is open; setup --transport desktop --here runs tasks in it/);
 });
 
 // finolabs/agybird#62: archiving finished desktop conversations.

@@ -1061,7 +1061,7 @@ async function commandSetup(argv, env) {
     // agybird:desktop-start
     `Transport: ${report.transport} (${report.transportSource})`,
     `Archive finished desktop conversations: ${report.archiveFinished ? 'on' : 'off'}`,
-    ...(report.desktop?.running ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop runs tasks in it (macOS, Accessibility needed)`] : []),
+    ...(report.desktop?.running ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ' --here' : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
     // agybird:desktop-end
     ...report.limits.map((limit) => `Quota: ${limit.label} (${limit.window}) ${limit.remaining}%, resets ${localTime(limit.resetAt)}`),
     ...report.problems.map((problem) => `Problem: ${problem}`),
