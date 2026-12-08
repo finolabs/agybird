@@ -985,7 +985,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         continue;
       }
       // The evidence that freed the kept app lock shows this run's turn ended.
-      // 2.38's sidebar has no status groups, so the check below never would.
+      // 2.38's sidebar can show an Idle group, but its rows name no project,
+      // so the check below cannot match a row there.
       if (ended && record.pid === ended.pid && record.marker === ended.marker) {
         retire(path);
         continue;
