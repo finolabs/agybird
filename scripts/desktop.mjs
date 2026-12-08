@@ -245,11 +245,23 @@ function invocationRecord(recordPath, ended) {
 // them (a resumed older runner may rewrite it at that same path), is left to
 // the sweep in run() under the app lock. Records are read as readRecords reads them.
 // `hooks.retire` runs after a matching record was read, before it is removed (tests only).
-function retireEndedRecords(runsDir, ended, hooks = {}) {
+// Removal is best effort: a record that cannot be removed is added to
+// `unremoved`, for the caller to name for manual cleanup, and the takeover goes on.
+function retireEndedRecords(runsDir, ended, hooks = {}, unremoved = []) {
   for (const { path: recordPath, record } of readRecords(runsDir)) {
     if (!invocationRecord(recordPath, ended) || !endedRecord(record, ended)) continue;
     hooks.retire?.(recordPath);
+    if (!removeRecord(recordPath) && !unremoved.includes(recordPath)) unremoved.push(recordPath);
+  }
+}
+
+// Removes a run record; false when the removal failed (the file stays).
+function removeRecord(recordPath) {
+  try {
     rmSync(recordPath, { force: true });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -265,7 +277,8 @@ function retireEndedRecords(runsDir, ended, hooks = {}) {
 // over also removes that run's record from `runsDir`, before the guard is
 // taken, so the guarded section stays short (re-read, recheck, remove, link)
 // and reads no record. A legacy-named record of it is left to run()'s sweep.
-export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null, runsDir = null } = {}) {
+// `unremoved` collects the paths of that run's records that could not be removed.
+export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null, runsDir = null, unremoved = [] } = {}) {
   mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
   // `runs`: the holder is a run that acts in phases and gives the lock back
   // soon, so a run that finds it held waits for it instead of giving up.
@@ -294,7 +307,7 @@ export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, en
     if (lockHeld(path, holder, ended)) break;
     // The evidence that frees a kept app lock also shows its run's turn
     // ended: its record goes first, so no stop after the takeover strands it.
-    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended, hooks);
+    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended, hooks, unremoved);
     if (!takeGuard(guard)) break;
     try {
       hooks.stale?.();
@@ -937,9 +950,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       return holder.runs === true && Number.isInteger(holder.pid) && holder.pid > 0 && processIsRunning(holder.pid);
     };
     const startUntil = Date.now() + ATTACH_WAIT_MS;
+    // Records of ended runs whose removal failed: named for manual cleanup,
+    // and never counted as live runs below.
+    const unremoved = [];
     for (;;) {
       try {
-        lockPath = acquireLock(lockFile, lockExpiresAt, { ended, runsDir });
+        lockPath = acquireLock(lockFile, lockExpiresAt, { ended, runsDir, unremoved });
         break;
       } catch (error) {
         if (!(error instanceof Blocked) || Date.now() >= startUntil || !phased()) throw error;
@@ -953,16 +969,24 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // kept lock, or the sidebar showing its conversation alone and Idle, says
     // its turn ended, or the user removes it.
     let kept = 0;
+    const retire = (path) => {
+      const at = unremoved.indexOf(path);
+      if (removeRecord(path)) {
+        if (at >= 0) unremoved.splice(at, 1);
+      } else if (at < 0) {
+        unremoved.push(path);
+      }
+    };
     for (const { path, record } of readRecords(runsDir)) {
       if (record.pid === process.pid || recordAlive(record)) continue;
       if (record.app !== true) {
-        rmSync(path, { force: true });
+        retire(path);
         continue;
       }
       // The evidence that freed the kept app lock shows this run's turn ended.
       // 2.38's sidebar has no status groups, so the check below never would.
       if (ended && record.pid === ended.pid && record.marker === ended.marker) {
-        rmSync(path, { force: true });
+        retire(path);
         continue;
       }
       if (typeof record.title === 'string' && typeof record.project === 'string' && record.title && record.project) {
@@ -973,13 +997,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           if (error instanceof Cancelled) throw error;
         }
         if (side?.grouped === true && side.statuses.length === 1 && side.statuses[0] === 'Idle') {
-          rmSync(path, { force: true });
+          retire(path);
           continue;
         }
       }
       kept += 1;
     }
-    const others = readRecords(runsDir).filter(({ record }) => record.pid !== process.pid && (recordAlive(record) || record.app === true)).length;
+    for (const path of unremoved) warnings.push(`The record of an ended desktop run could not be removed; remove ${path} by hand.`);
+    const others = readRecords(runsDir).filter(({ path, record }) => !unremoved.includes(path) && record.pid !== process.pid && (recordAlive(record) || record.app === true)).length;
     if (others >= MAX_RUNS) {
       const why = kept > 0 ? ` ${kept} of them ended without stopping their task in the app; once the app shows no run in one, remove its file in ${runsDir}.` : '';
       throw new Blocked('too_many_runs', `${MAX_RUNS} desktop runs are already going; retry once one finishes.${why} Nothing was pasted or sent.`);

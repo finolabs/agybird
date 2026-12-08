@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -890,6 +890,47 @@ test('retiring an ended run\'s record never removes the record a resumed run wit
     assert.notEqual(resumed, dead);
     assert.deepEqual(readdirSync(runsDir), [basename(resumed)]);
     assert.equal(JSON.parse(readFileSync(resumed, 'utf8')).pid, process.pid);
+  }
+});
+
+test('a record of the ended run that cannot be removed does not stop the takeover, and is reported', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
+  const path = join(directory, 'desktop.lock');
+  const runsDir = join(directory, 'desktop-runs');
+  mkdirSync(runsDir);
+  const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
+  writeFileSync(path, JSON.stringify(kept));
+  const dead = runRecordPath(runsDir, kept.marker, kept.pid);
+  writeFileSync(dead, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker }));
+  // Once read, the record turns into a folder that a file removal refuses.
+  const retire = (recordPath) => {
+    rmSync(recordPath);
+    mkdirSync(join(recordPath, 'inside'), { recursive: true });
+  };
+  const unremoved = [];
+  assert.equal(acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { retire }, unremoved }), path);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
+  assert.deepEqual(unremoved, [dead]);
+});
+
+test('an ended run\'s record that cannot be removed is no live run: the run proceeds and names the file to remove', { skip: process.platform !== 'darwin' }, async () => {
+  const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
+  appLock(context, Date.now() + 60 * 60_000);
+  const runs = join(context.stateDir, 'desktop-runs');
+  mkdirSync(runs, { recursive: true });
+  for (let n = 0; n < 4; n += 1) writeFileSync(join(runs, `kept${n}.json`), JSON.stringify({ pid: 999999, marker: `kept${n}`, project: 'ws', title: 'Gone Task - ws - Antigravity', app: true }));
+  const ended = join(runs, `${NONCE}.json`);
+  writeFileSync(ended, JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true }));
+  // An immutable file: its removal fails with EPERM, as a file the user cannot remove would.
+  assert.equal(spawnSync('chflags', ['uchg', ended]).status, 0);
+  try {
+    const { envelope } = await run(context);
+    assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+    assert.ok(envelope.warnings.some((warning) => warning.includes(ended) && /could not be removed/.test(warning)), envelope.warnings.join(' | '));
+    assert.equal(envelope.warnings.filter((warning) => warning.includes(ended)).length, 1, 'named once');
+    assert.ok(existsSync(ended));
+  } finally {
+    spawnSync('chflags', ['nouchg', ended]);
   }
 });
 
