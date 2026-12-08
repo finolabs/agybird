@@ -360,9 +360,10 @@ export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
 
 // Only a complete startup failure can show that a conversation is gone.
 // The structured evidence must come from the only terminal result; stderr is
-// used only for older streams that have none.
+// used only for older streams that have none. A stdout line that is no event
+// may hide turn activity, so it rules the diagnosis out.
 function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, conversationId) {
-  if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity
+  if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity || parsed.sawMalformedEvent
     || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
   const notice = `conversation "${conversationId}" not found`;
   if (parsed.sawTerminalResult) {
@@ -908,6 +909,7 @@ export function createStreamParser() {
     terminalError: null,
     numTurns: null,
     sawTurnActivity: false,
+    sawMalformedEvent: false,
   };
 
   function processLine(line) {
@@ -918,6 +920,7 @@ export function createStreamParser() {
       event = JSON.parse(line);
     } catch {
       state.warnings.push(`Malformed stream event at line ${lineNumber}`);
+      state.sawMalformedEvent = true;
       return;
     }
 

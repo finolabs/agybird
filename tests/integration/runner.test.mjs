@@ -336,6 +336,18 @@ for (const shape of ['FLAT_PLANNER', 'FLAT_SUBAGENT']) {
   });
 }
 
+for (const shape of ['MALFORMED', 'MALFORMED STDERR_ONLY']) {
+  test(`does not call the conversation gone after a malformed stdout frame (${shape})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-malformed-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    const envelope = parseSingleEnvelope((await runRunner({ prompt: `CASE_GONE_CONVERSATION ${shape}`, cwd })).stdout);
+    assert.equal(envelope.evidence.agy_exit_code, 1);
+    assert.match(envelope.warnings.join('\n'), /Malformed stream event/);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
 test('keeps the last available error message across several results, and never calls such a run gone', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-mixed-results-'));
   writeSession(cwd, 'conversation-q', fakeState);
