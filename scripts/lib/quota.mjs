@@ -8,10 +8,13 @@ import { dirname } from 'node:path';
 
 import { resolveAgyBinary } from '../agybird.mjs';
 
+// agy 1.5.26 lists Gemini 4 Neon, Carbon and Hydrogen for a Google sign-in, no
+// longer 3.8 Flash, 4 Argon or GPT-OSS; those stay for accounts that still list
+// them. The new slugs are placed by reasoning level, not benchmarked.
 export const TIERS = {
-  light: ['gemini-3.8-flash-low', 'gemini-3.8-flash-medium', 'claude-sonnet-5-5-low', 'gpt-oss-120b-medium'],
-  standard: ['gemini-3.8-flash-high', 'gemini-4-argon-low', 'gemini-4-argon-medium', 'claude-sonnet-5-5-medium'],
-  heavy: ['gemini-4-argon-high', 'claude-sonnet-5-5-high', 'claude-opus-5-5-medium', 'claude-opus-5-5-high'],
+  light: ['gemini-3.8-flash-low', 'gemini-3.8-flash-medium', 'gemini-4-hydrogen-low', 'gemini-4-neon-low', 'claude-sonnet-5-5-low', 'gpt-oss-120b-medium'],
+  standard: ['gemini-3.8-flash-high', 'gemini-4-argon-low', 'gemini-4-argon-medium', 'gemini-4-hydrogen-medium', 'gemini-4-neon-medium', 'gemini-4-carbon-low', 'claude-sonnet-5-5-medium'],
+  heavy: ['gemini-4-argon-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high', 'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'claude-sonnet-5-5-high', 'claude-opus-5-5-medium', 'claude-opus-5-5-high'],
 };
 // Below this a pool is nearly empty; another pool with more room is preferred.
 const NEARLY_EMPTY = 10;
