@@ -578,6 +578,27 @@ test('status headings with no visible row, collapsed or empty, stay a grouped si
   assert.equal(shown.rows.length, 0);
 });
 
+test('a 2.38 sidebar with every group collapsed is known by the open conversation\'s breadcrumb', () => {
+  const { sidebarState } = loadAxDecisions();
+  const sidebar = [
+    node(0, 'AXWindow', 'Antigravity'),
+    node(16, 'AXGroup', 'Sidebar'),
+    node(25, 'AXHeading', 'Conversations'),
+    node(27, 'AXHeading', 'Unread'),
+    node(27, 'AXHeading', 'Idle'),
+  ];
+  const breadcrumb = [
+    node(16, 'AXGroup', 'Breadcrumb'),
+    node(18, 'AXStaticText', '', 'Project: agybird'),
+    node(18, 'AXStaticText', '', 'Conversation: Code Review'),
+  ];
+  const shown = sidebarState([...sidebar, ...breadcrumb], 'Code Review', 'agybird');
+  assert.equal(shown.grouped, false, '2.38 names no project on a row, shown or hidden');
+  assert.equal(shown.rows.length, 0);
+  assert.equal(sidebarState([...sidebar, ...breadcrumb.slice(0, 2)], 'Code Review', 'agybird').grouped, true, 'a group without both texts is not the breadcrumb');
+  assert.equal(sidebarState([...sidebarNodes(), ...breadcrumb], 'Code Review', 'agybird').grouped, true, 'rows that name their project keep the sidebar grouped');
+});
+
 test('only the one Sidebar group is read: conversation text shaped like a row or a heading is not', () => {
   const { sidebarRows, sidebarState } = loadAxDecisions();
   const spoofed = sidebarState([...sidebarNodes(), ...spoofNodes()], 'Code Review', 'agybird');

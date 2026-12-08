@@ -487,18 +487,31 @@ function titleOnlyRow(nodes, range, read) {
   return false;
 }
 
+// Whether an open conversation shows 2.38's `Breadcrumb` group, outside the
+// sidebar, with its project and title; 2.36 has none.
+function breadcrumb(nodes, range, read) {
+  const textOf = read || readNode;
+  return nodes.some((node, index) => {
+    if (node.role !== 'AXGroup' || node.label !== 'Breadcrumb' || (index >= range.start && index < range.end)) return false;
+    const texts = [];
+    for (let at = index + 1; at < subtreeEnd(nodes, index); at += 1) if (nodes[at].role === 'AXStaticText') texts.push(String(textOf(nodes[at])).trim());
+    return ['Project: ', 'Conversation: '].every((prefix) => texts.some((text) => text.indexOf(prefix) === 0));
+  });
+}
+
 // The sidebar rows of `title` in `project`, with whether the read showed any
 // status heading in the sidebar at all (a sidebar grouped some other way, or
 // no single sidebar, shows none). 2.38 shows each row's title alone, so no
-// row can be matched to a project: a sidebar with such a row and none that
-// names a project counts as ungrouped, and on-screen polling decides the turn.
-// Headings with no visible row (collapsed or empty) say nothing either way.
+// row can be matched to a project: with such a row, or an open conversation's
+// breadcrumb, and no row that names a project, the sidebar counts as ungrouped,
+// and on-screen polling decides the turn. Headings with no visible row
+// (collapsed or empty) alone say nothing either way.
 function sidebarState(nodes, title, project, read) {
   const range = sidebarRange(nodes);
   let grouped = false;
   if (range) for (let at = range.start; at < range.end; at += 1) if (nodes[at].role === 'AXHeading' && GROUP_HEADINGS.indexOf(nodes[at].label) >= 0) grouped = true;
   const all = sidebarRows(nodes, read);
-  if (grouped && all.length === 0 && titleOnlyRow(nodes, range, read)) grouped = false;
+  if (grouped && all.length === 0 && (titleOnlyRow(nodes, range, read) || breadcrumb(nodes, range, read))) grouped = false;
   const rows = all.filter((row) => row.title === title && row.project === project);
   return { grouped, rows };
 }
