@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import {
   resolveSession,
   sessionRecord,
   validateRequest,
+  withSessionLock,
   writeSession,
 } from '../../scripts/agybird.mjs';
 
@@ -232,6 +233,23 @@ for (const [label, content] of [['cannot be read', ''], ['names no pid', '{}'], 
     assert.equal(readFileSync(lock, 'utf8'), content, 'the stale generation is superseded, not rewritten');
   });
 }
+
+test('a finished write survives a release that fails', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, (t) => {
+  const { lockFolder } = sessionLockFixture(t);
+  let ran = false;
+  let result;
+  try {
+    result = withSessionLock(lockFolder, () => {
+      ran = true;
+      // Release can no longer write or remove anything in the folder.
+      chmodSync(lockFolder, 0o555);
+    });
+  } finally {
+    chmodSync(lockFolder, 0o755);
+  }
+  assert.equal(ran, true);
+  assert.equal(result, true, 'the release failure does not replace the result');
+});
 
 test('a released generation lets the next writer or forgetter in without losing a newer record', (t) => {
   const { directory, workspace, session, lockFolder } = sessionLockFixture(t);

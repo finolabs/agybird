@@ -363,17 +363,23 @@ const SESSION_LOCK_WAIT_MS = 2_000;
 
 // Serializes writes with compare-and-delete. Waits briefly for a live holder
 // to release; a holder counts as live only within the bounds in holderOf.
-function withSessionLock(folder, action) {
+export function withSessionLock(folder, action, isRunning = processIsRunning) {
   const deadline = Date.now() + SESSION_LOCK_WAIT_MS;
   const wait = new Int32Array(new SharedArrayBuffer(4));
   for (;;) {
-    const lock = acquireGenerationLock(folder, { pid: process.pid }, processIsRunning);
+    const lock = acquireGenerationLock(folder, { pid: process.pid }, isRunning);
     if (lock) {
       try {
         action();
         return true;
       } finally {
-        releaseGenerationLock(lock);
+        // A failed release must not replace the result of a finished action;
+        // a generation left behind is superseded once it ages out.
+        try {
+          releaseGrantLock(lock);
+        } catch {
+          // nothing more can be done here
+        }
       }
     }
     const remaining = deadline - Date.now();
