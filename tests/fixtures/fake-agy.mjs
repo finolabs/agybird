@@ -69,6 +69,22 @@ function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
 }
 
+// A resumed run holds its result until `fake-agy.release` exists in its folder,
+// so a test can finish a --new-session run in between; a new one ends at once.
+if (prompt.includes('CASE_ORDERED')) {
+  const index = process.argv.indexOf('--conversation');
+  const id = index === -1 ? 'conversation-b' : process.argv[index + 1];
+  const finish = () => {
+    emit({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: id, num_turns: 1 } });
+    process.exit(0);
+  };
+  if (index === -1) finish();
+  writeFileSync(join(process.cwd(), 'fake-agy.started'), id);
+  const { existsSync } = await import('node:fs');
+  setInterval(() => { if (existsSync(join(process.cwd(), 'fake-agy.release'))) finish(); }, 20);
+  await new Promise(() => {});
+}
+
 // A run that only quotes the missing-conversation text: it succeeds, fails after
 // a turn, or fails with the text inside a longer line.
 if (prompt.includes('CASE_QUOTES_NOT_FOUND')) {

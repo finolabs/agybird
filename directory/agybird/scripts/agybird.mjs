@@ -1606,9 +1606,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // exists (deleted, or `agy conversations clean`); before, it started a new
     // one. Its result still names that conversation, so it is never recorded.
     const gone = resumed !== null && conversationGone(parsed, execution, resumed);
-    // Last writer wins, as before; resuming the recorded id leaves it as it is.
-    const unchanged = fromRecord && parsed.conversationId === resumed;
-    if (!gone && !unchanged && parsed.conversationId && !options.noRecord) {
+    // Last writer wins, as before, a run that resumed the recorded id included.
+    if (!gone && parsed.conversationId && !options.noRecord) {
       writeSession(options.cwd, parsed.conversationId, stateDirectory);
     }
     let outcome = classifyOutcome({

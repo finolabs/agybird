@@ -259,6 +259,28 @@ test('ends in error and keeps the record when agy no longer has the recorded con
   assert.equal(readSession(cwd, fakeState), 'fake-conversation', '--new-session records its new conversation');
 });
 
+test('records the conversation of the run that finishes last, a resumed one included', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-order-'));
+  writeSession(cwd, 'conversation-a', fakeState);
+
+  const resumed = runRunner({ prompt: 'CASE_ORDERED', cwd, timeout: '30s' });
+  const started = join(cwd, 'fake-agy.started');
+  for (let tries = 0; !existsSync(started); tries += 1) {
+    assert.ok(tries < 500, 'the resumed run never started');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  const fresh = parseSingleEnvelope((await runRunner({ prompt: 'CASE_ORDERED', cwd, extraArgs: ['--new-session'] })).stdout);
+  assert.equal(fresh.conversation_id, 'conversation-b');
+  assert.equal(readSession(cwd, fakeState), 'conversation-b', 'the --new-session run records its conversation');
+
+  writeFileSync(join(cwd, 'fake-agy.release'), '');
+  const finished = parseSingleEnvelope((await resumed).stdout);
+  assert.equal(finished.status, 'success');
+  assert.equal(finished.conversation_id, 'conversation-a');
+  assert.equal(readSession(cwd, fakeState), 'conversation-a', 'the last run to finish wins, even one that resumed the recorded id');
+});
+
 test('ends in error and keeps the record when an explicit --conversation does not exist', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-named-'));
   const path = writeSession(cwd, 'conversation-y', fakeState);
