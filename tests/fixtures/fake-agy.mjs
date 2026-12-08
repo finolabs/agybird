@@ -38,6 +38,14 @@ if (prompt === '/usage') {
   process.exit(0);
 }
 
+// agy 1.5.x: an unknown --conversation ends at once, exit 1, before any session.
+if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conversation')) {
+  const id = process.argv[process.argv.indexOf('--conversation') + 1];
+  process.stdout.write(`${JSON.stringify({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `conversation "${id}" not found`, num_turns: 0, finished_reason: 'error' } })}\n`);
+  process.stderr.write(`error: conversation "${id}" not found\n`);
+  process.exit(1);
+}
+
 function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
 }

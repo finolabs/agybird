@@ -235,6 +235,35 @@ test('resumes the same conversation on a later run in the same workspace', async
   assert.equal(freshEnvelope.evidence.session_resumed, false);
 });
 
+test('clears the recorded session when agy no longer has its conversation', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-'));
+
+  const first = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd });
+  assert.equal(parseSingleEnvelope(first.stdout).conversation_id, 'fake-conversation');
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd });
+  const goneEnvelope = parseSingleEnvelope(gone.stdout);
+  assert.equal(goneEnvelope.status, 'error');
+  assert.equal(goneEnvelope.evidence.session_resumed, true);
+  assert.match(goneEnvelope.warnings.join('\n'), /no longer exists.*next run starts a new conversation/i);
+
+  const next = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd });
+  const nextEnvelope = parseSingleEnvelope(next.stdout);
+  assert.equal(nextEnvelope.response, 'none', 'the next plain run starts over instead of failing again');
+  assert.equal(nextEnvelope.evidence.session_resumed, false);
+});
+
+test('keeps an explicit --conversation the caller named, even when agy has none', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-explicit-'));
+  await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd });
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd, extraArgs: ['--conversation', 'other-conversation'] });
+  assert.equal(parseSingleEnvelope(gone.stdout).status, 'error');
+
+  const next = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd });
+  assert.equal(parseSingleEnvelope(next.stdout).evidence.session_resumed, true, 'the workspace record is untouched');
+});
+
 test('refuses a grant when no session was ever recorded for the workspace', async () => {
   const result = await runRunner({ extraArgs: ['--grant', 'command(git status)'] });
   const envelope = parseSingleEnvelope(result.stdout);
