@@ -919,6 +919,10 @@ export function createStreamParser() {
     try {
       event = JSON.parse(line);
     } catch {
+      event = undefined;
+    }
+    // Every stream event is a JSON object; null, a scalar or an array is not one.
+    if (event === null || typeof event !== 'object' || Array.isArray(event)) {
       state.warnings.push(`Malformed stream event at line ${lineNumber}`);
       state.sawMalformedEvent = true;
       return;
