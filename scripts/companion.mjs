@@ -380,8 +380,23 @@ async function executeJob(directory, job, env) {
     }
     // agybird:desktop-end
     // The runner's retry hint names its own flag; the companion's is --fresh.
+    // A grant takes no --fresh and the user passed no --conversation: the
+    // way on is a new task.
     if (Array.isArray(envelope?.warnings)) {
-      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh')) };
+      const grant = Array.isArray(job.request?.runnerArgs) && job.request.runnerArgs.includes('--grant');
+      const gone = /^The conversation (?:recorded for this workspace \((.+)\) no longer exists in agy; rerun with --new-session to start a new one|(.+) passed with --conversation does not exist in agy)\.$/;
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => {
+        const match = grant ? gone.exec(warning) : null;
+        if (match) {
+          const id = match[1] ?? match[2];
+          const at = job.request.runnerArgs.indexOf('--grant-scope');
+          const remembered = at >= 0 && job.request.runnerArgs[at + 1] === 'remember';
+          return remembered
+            ? `The conversation that asked for this grant (${id}) no longer exists in agy; the rule you approved with --grant-scope remember stays in the Antigravity project. Run the task again with --fresh and without --approve.`
+            : `The conversation that asked for this grant (${id}) no longer exists in agy; run the task again with --fresh and without --approve.`;
+        }
+        return warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh');
+      }) };
     }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
@@ -467,6 +482,11 @@ const COMMON = { '--json': 'flag', '--cwd': 'value' };
 
 function quotaCache(env) {
   return join(jobsRoot(env), 'quota.json');
+}
+
+// A path as one POSIX shell word, so a printed command can be pasted as it is.
+function shellWord(value) {
+  return /^[\w./-]+$/.test(value) ? value : `'${String(value).replaceAll("'", "'\\''")}'`;
 }
 
 function localTime(iso) {
@@ -1068,7 +1088,7 @@ async function commandSetup(argv, env) {
     // agybird:desktop-start
     `Transport: ${report.transport} (${report.transportSource})`,
     `Archive finished desktop conversations: ${report.archiveFinished ? 'on' : 'off'}`,
-    ...(report.desktop?.running && report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ' --here' : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
+    ...(report.desktop?.running && report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ` --here${options.cwd ? ` --cwd ${shellWord(report.workspace)}` : ''}` : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
     ...(report.desktop?.running && !report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? '(unknown version)'} is open; the desktop transport does not support this version`] : []),
     // agybird:desktop-end
     ...report.limits.map((limit) => `Quota: ${limit.label} (${limit.window}) ${limit.remaining}%, resets ${localTime(limit.resetAt)}`),

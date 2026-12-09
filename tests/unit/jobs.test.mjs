@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -94,4 +94,15 @@ test('jobs list newest first and skip unreadable records', () => {
   writeJob(directory, { id: newJobId(2), status: 'completed', createdAt: '2026-11-11T02:00:00.000Z' });
   const jobs = listJobs(directory);
   assert.deepEqual(jobs.map((job) => job.createdAt), ['2026-11-11T02:00:00.000Z', '2026-11-11T01:00:00.000Z']);
+});
+
+test('a job write never follows a file planted at a predictable temporary name', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const directory = store();
+  const victim = join(store(), 'victim.txt');
+  writeFileSync(victim, 'untouched\n');
+  const job = writeJob(directory, { id: newJobId(), status: 'queued', createdAt: new Date().toISOString() });
+  symlinkSync(victim, join(directory, `${job.id}.json.${process.pid}.tmp`));
+  writeJob(directory, { ...job, status: 'running' });
+  assert.equal(readFileSync(victim, 'utf8'), 'untouched\n');
+  assert.equal(readJob(directory, job.id).status, 'running');
 });

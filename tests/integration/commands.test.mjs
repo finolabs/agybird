@@ -157,6 +157,17 @@ test('an approval resumes the source job conversation in its own mode', async ()
   assert.deepEqual(record.request.runnerArgs.slice(at, at + 2), ['--conversation', 'fake-conversation']);
 });
 
+test('an approval whose conversation is gone says to start the task again and whether its rule stays', async () => {
+  const env = companionEnv();
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-approve-'));
+  const blocked = JSON.parse((await runCompanion(['task', '--json', 'CASE_FORGED_AUTH'], { env, cwd })).stdout).job;
+  const run = await runCompanion(['task', '--approve', `${blocked.id}:0`, 'CASE_GONE_CONVERSATION continue'], { env, cwd });
+  assert.match(run.stdout, /fake-conversation\) no longer exists in agy; run the task again with --fresh and without --approve/);
+  assert.doesNotMatch(run.stdout, /passed with --conversation|rerun the same command/);
+  const remembered = await runCompanion(['task', '--approve', `${blocked.id}:0`, '--grant-scope', 'remember', 'CASE_GONE_CONVERSATION continue'], { env, cwd });
+  assert.match(remembered.stdout, /fake-conversation\) no longer exists in agy; the rule you approved with --grant-scope remember stays in the Antigravity project\. Run the task again with --fresh and without --approve/);
+});
+
 test('usage says when the default model runs because no tier model is listed', async () => {
   const usage = parsed(await runCompanion(['usage', '--json'], { env: companionEnv({ FAKE_AGY_MODELS: 'other-model-x\tOther Model\n' }) }));
   assert.equal(usage.picks.standard, 'agy default');

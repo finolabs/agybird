@@ -101,6 +101,20 @@ test('records malformed lines as sanitized warnings and recovers', () => {
   assert.doesNotMatch(parsed.warnings[0], /this is not json/);
 });
 
+for (const [shape, line] of [['null', 'null'], ['a number', '42'], ['a string', '"text"'], ['an array', '[{"type":"result"}]']]) {
+  test(`treats ${shape} as a malformed stream event and recovers`, () => {
+    const parser = createStreamParser();
+    parser.push(`{"type":"init","conversation_id":"conv-shape"}\n${line}\n{"type":"result","status":"success","response":"Recovered."}\n`);
+    const parsed = parser.finish();
+
+    assert.equal(parsed.conversationId, 'conv-shape');
+    assert.equal(parsed.response, 'Recovered.');
+    assert.equal(parsed.sawMalformedEvent, true);
+    assert.equal(parsed.warnings.length, 1);
+    assert.match(parsed.warnings[0], /Malformed stream event at line 2/);
+  });
+}
+
 test('classifies a denial with no derivable allow-rule as blocked despite exit zero', () => {
   const parsed = parseFixture('permission-denied.ndjson');
   const outcome = classifyOutcome({ parsed, exitCode: 0, stderr: '' });

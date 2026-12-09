@@ -168,3 +168,20 @@ test('leaves no temporary file behind after recording a session', () => {
     rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+test('a session write never follows a file planted at a predictable temporary name', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
+  const directory = temporaryDirectory();
+  const workspace = temporaryDirectory();
+  const victim = join(temporaryDirectory(), 'victim.txt');
+  writeFileSync(victim, 'untouched\n');
+  try {
+    const path = writeSession(workspace, 'conv-1', directory);
+    symlinkSync(victim, `${path}.${process.pid}.tmp`);
+    writeSession(workspace, 'conv-2', directory);
+    assert.equal(readFileSync(victim, 'utf8'), 'untouched\n');
+    assert.equal(readSession(workspace, directory), 'conv-2');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});

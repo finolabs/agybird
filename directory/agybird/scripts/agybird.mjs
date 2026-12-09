@@ -348,9 +348,11 @@ function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, co
 
 // Through a temporary file and a rename, so an interrupted write can never leave
 // a half-written file behind — which is what makes one unreadable in the first place.
+// The temporary name is unguessable and created exclusively, so a file or link
+// planted beside the record is never written through.
 function writeJsonAtomically(path, value) {
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value, null, 1));
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value, null, 1), { mode: 0o600, flag: 'wx' });
   renameSync(temporary, path);
 }
 
@@ -428,7 +430,7 @@ const LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'E
 
 function publishExclusive(path, content) {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, content);
+  writeFileSync(temporary, content, { flag: 'wx' });
   try {
     linkSync(temporary, path);
     return true;
@@ -883,6 +885,10 @@ export function createStreamParser() {
     try {
       event = JSON.parse(line);
     } catch {
+      event = undefined;
+    }
+    // Every stream event is a JSON object; null, a scalar or an array is not one.
+    if (event === null || typeof event !== 'object' || Array.isArray(event)) {
       state.warnings.push(`Malformed stream event at line ${lineNumber}`);
       state.sawMalformedEvent = true;
       return;

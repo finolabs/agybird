@@ -406,6 +406,11 @@ test('setup on the CLI transport says when the Antigravity app is open for the d
   const pinnedReport = json(await pinned.companion(['setup', '--json']));
   assert.deepEqual([pinnedReport.transport, pinnedReport.transportSource], ['cli', 'workspace']);
   assert.match((await pinned.companion(['setup'])).stdout, /Desktop: Antigravity .* is open; setup --transport desktop --here runs tasks in it/);
+  // Asked with --cwd from another folder, the hint names the workspace it is for.
+  const elsewhere = await runCompanion(['setup', '--cwd', pinned.cwd], { env: pinned.env, cwd: mkdtempSync(join(tmpdir(), 'agybird-dc-other-')) });
+  assert.equal(elsewhere.code, 0, elsewhere.stderr);
+  const word = /^[\w./-]+$/.test(pinned.cwd) ? pinned.cwd : `'${pinned.cwd.replaceAll("'", "'\\''")}'`;
+  assert.ok(elsewhere.stdout.includes(`setup --transport desktop --here --cwd ${word} runs tasks in it`), elsewhere.stdout);
   // An app version the desktop transport does not support is still reported open, with no switch hint.
   const newer = workspace({ version: '2.40.1' });
   const newerReport = json(await newer.companion(['setup', '--json']));
