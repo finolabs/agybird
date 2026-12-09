@@ -16,6 +16,7 @@ import {
   isJobId,
   jobsRoot,
   killTree,
+  legacyJobsRoot,
   markCancelled,
   listJobs,
   logPath,
@@ -1133,7 +1134,16 @@ async function stopGate(env) {
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   let scope;
   try {
-    if (readConfig(cwd, env).reviewGate !== true) return;
+    const reviewGate = readConfig(cwd, env).reviewGate;
+    if (reviewGate !== true) {
+      // A gate turned on in the store a foreign CLAUDE_PLUGIN_DATA used to pick
+      // is only reported, never run: nothing else is read from that store.
+      const legacy = reviewGate === undefined ? legacyJobsRoot(env) : null;
+      if (legacy && readConfig(cwd, { ...env, AGYBIRD_JOBS_DIR: legacy }).reviewGate === true) {
+        hookNotice('it was turned on in an older settings store that is no longer read; run /agybird:setup --enable-review-gate to turn it on again.');
+      }
+      return;
+    }
     scope = collectScope({ cwd, scope: 'working-tree', deadline: deadlineAt });
   } catch (error) {
     hookNotice(error.message);

@@ -41,6 +41,15 @@ export function jobsRoot(env = process.env) {
   return join(homedir(), '.agybird', 'jobs');
 }
 
+// The jobs folder the rule before #63 picked from a foreign CLAUDE_PLUGIN_DATA,
+// or null when it is the current one. Only the Stop hook looks there, to say
+// that a review gate turned on in that store no longer runs.
+export function legacyJobsRoot(env = process.env) {
+  if (env.AGYBIRD_JOBS_DIR || !env.CLAUDE_PLUGIN_DATA) return null;
+  const legacy = join(env.CLAUDE_PLUGIN_DATA, 'jobs');
+  return legacy === jobsRoot(env) ? null : legacy;
+}
+
 export function workspaceRoot(cwd) {
   // Bounded, so a stalled git can never hold a hook or a command; on a timeout
   // the folder itself is the workspace.
