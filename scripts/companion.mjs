@@ -380,8 +380,16 @@ async function executeJob(directory, job, env) {
     }
     // agybird:desktop-end
     // The runner's retry hint names its own flag; the companion's is --fresh.
+    // A grant takes no --fresh and the user passed no --conversation: the
+    // way on is a new task.
     if (Array.isArray(envelope?.warnings)) {
-      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh')) };
+      const grant = Array.isArray(job.request?.runnerArgs) && job.request.runnerArgs.includes('--grant');
+      const gone = /^The conversation (?:recorded for this workspace \((.+)\) no longer exists in agy; rerun with --new-session to start a new one|(.+) passed with --conversation does not exist in agy)\.$/;
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => {
+        const match = grant ? gone.exec(warning) : null;
+        if (match) return `The conversation that asked for this grant (${match[1] ?? match[2]}) no longer exists in agy, so the grant was not applied; run the task again with --fresh and without --approve.`;
+        return warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh');
+      }) };
     }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
