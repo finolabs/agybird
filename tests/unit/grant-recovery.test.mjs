@@ -7,6 +7,7 @@ import test from 'node:test';
 
 import {
   acquireGrantLock,
+  aclAllowsChanges,
   applyGrants,
   checkStateDirectory,
   clearGrantJournal,
@@ -276,6 +277,35 @@ test('refuses a state directory whose access control list lets another account a
     execFileSync('/bin/chmod', ['-a', 'everyone allow add_file', state]);
     execFileSync('/bin/chmod', ['+a', 'everyone deny delete', state]);
     assert.equal(checkStateDirectory(state), realpathSync(state), 'a deny entry, as macOS puts on home folders, is fine');
+  } finally {
+    execFileSync('/bin/chmod', ['-N', join(parent, 'state')]);
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('reads every shape of access control entry that ls prints, and refuses one it cannot read', () => {
+  const self = 'user:owner';
+  const header = 'drwx------+ 2 owner  staff  64 Dec  9 14:00 /state';
+  const allows = (...entries) => aclAllowsChanges([header, ...entries].join('\n'), self);
+
+  assert.equal(allows(), false, 'no access control list');
+  assert.equal(allows(' 0: group:everyone deny delete'), false, 'a deny entry');
+  assert.equal(allows(' 0: user:owner allow add_file,delete_child'), false, 'the owner itself');
+  assert.equal(allows(' 0: group:everyone allow read,search'), false, 'a read-only allow');
+  assert.equal(allows(' 0: group:everyone allow add_file'), true);
+  assert.equal(allows(' 1: group:everyone inherited allow add_file'), true, 'an inherited allow');
+  assert.equal(allows(' 0: user:second user allow delete'), true, 'a principal with a space');
+  assert.equal(allows(' 0: user:second user inherited allow file_inherit,add_subdirectory'), true);
+  assert.equal(allows(' 0: something ls never printed'), true, 'an entry it cannot read');
+});
+
+test('refuses a state directory with an inherited access control entry that lets another account add to it', { skip: process.platform !== 'darwin' }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const state = join(parent, 'state');
+    mkdirSync(state, { mode: 0o700 });
+    execFileSync('/bin/chmod', ['+ai', 'everyone allow add_file', state]);
+    assert.throws(() => checkStateDirectory(state), /access control list/);
   } finally {
     execFileSync('/bin/chmod', ['-N', join(parent, 'state')]);
     rmSync(parent, { recursive: true, force: true });
