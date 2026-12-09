@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { readSession, writeSession } from '../../scripts/agybird.mjs';
+
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(testDirectory, '..', '..');
 const runnerPath = join(projectRoot, 'scripts', 'agybird.mjs');
@@ -234,6 +236,179 @@ test('resumes the same conversation on a later run in the same workspace', async
   assert.equal(freshEnvelope.response, 'none', '--new-session starts over on purpose');
   assert.equal(freshEnvelope.evidence.session_resumed, false);
 });
+
+test('ends in error and keeps the record when agy no longer has the recorded conversation', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-'));
+  const path = writeSession(cwd, 'conversation-q', fakeState);
+  const before = readFileSync(path, 'utf8');
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd });
+  const goneEnvelope = parseSingleEnvelope(gone.stdout);
+  assert.equal(goneEnvelope.status, 'error');
+  assert.equal(goneEnvelope.evidence.session_resumed, true);
+  assert.match(goneEnvelope.warnings.join('\n'), /recorded for this workspace \(conversation-q\) no longer exists in agy; rerun with --new-session/);
+  assert.equal(readFileSync(path, 'utf8'), before, 'the record is left exactly as it was');
+
+  const again = parseSingleEnvelope((await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd })).stdout);
+  assert.equal(again.status, 'error', 'a plain rerun resumes the same record and fails the same way');
+
+  const fresh = await runRunner({ prompt: 'CASE_ECHO_CONVERSATION', cwd, extraArgs: ['--new-session'] });
+  const freshEnvelope = parseSingleEnvelope(fresh.stdout);
+  assert.equal(freshEnvelope.status, 'success');
+  assert.equal(freshEnvelope.evidence.session_resumed, false);
+  assert.equal(readSession(cwd, fakeState), 'fake-conversation', '--new-session records its new conversation');
+});
+
+test('keeps a fresh session recorded while the resume of a gone conversation was running', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-replaced-'));
+  const path = writeSession(cwd, 'conversation-b', fakeState);
+  const newer = JSON.parse(readFileSync(path, 'utf8'));
+  writeSession(cwd, 'conversation-a', fakeState);
+  // The fake agy writes the newer record while the old run is in flight,
+  // then ends it with the missing-conversation result.
+  writeFileSync(join(cwd, 'fake-agy-record.json'), JSON.stringify({ path, record: newer }));
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd });
+  const envelope = parseSingleEnvelope(gone.stdout);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /\(conversation-a\) no longer exists in agy; rerun with --new-session/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-b', 'the newer record survives the old run');
+});
+
+test('records the conversation of the run that finishes last, a resumed one included', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-order-'));
+  writeSession(cwd, 'conversation-a', fakeState);
+
+  const resumed = runRunner({ prompt: 'CASE_ORDERED', cwd, timeout: '30s' });
+  const started = join(cwd, 'fake-agy.started');
+  for (let tries = 0; !existsSync(started); tries += 1) {
+    assert.ok(tries < 500, 'the resumed run never started');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  const fresh = parseSingleEnvelope((await runRunner({ prompt: 'CASE_ORDERED', cwd, extraArgs: ['--new-session'] })).stdout);
+  assert.equal(fresh.conversation_id, 'conversation-b');
+  assert.equal(readSession(cwd, fakeState), 'conversation-b', 'the --new-session run records its conversation');
+
+  writeFileSync(join(cwd, 'fake-agy.release'), '');
+  const finished = parseSingleEnvelope((await resumed).stdout);
+  assert.equal(finished.status, 'success');
+  assert.equal(finished.conversation_id, 'conversation-a');
+  assert.equal(readSession(cwd, fakeState), 'conversation-a', 'the last run to finish wins, even one that resumed the recorded id');
+});
+
+test('ends in error and keeps the record when an explicit --conversation does not exist', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-named-'));
+  const path = writeSession(cwd, 'conversation-y', fakeState);
+  const before = readFileSync(path, 'utf8');
+
+  const gone = await runRunner({ prompt: 'CASE_GONE_CONVERSATION', cwd, extraArgs: ['--conversation', 'conversation-x'] });
+  const envelope = parseSingleEnvelope(gone.stdout);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /conversation-x passed with --conversation does not exist in agy/);
+  assert.equal(readFileSync(path, 'utf8'), before);
+});
+
+test('keeps the record and status of a successful run that quotes the not-found text', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-quotes-'));
+  writeSession(cwd, 'conversation-q', fakeState);
+
+  const result = await runRunner({ prompt: 'CASE_QUOTES_NOT_FOUND', cwd });
+  const envelope = parseSingleEnvelope(result.stdout);
+  assert.equal(envelope.status, 'success');
+  assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-q');
+});
+
+test('does not call a conversation gone for a failure after a turn, or one that only contains the text', async () => {
+  for (const prompt of ['CASE_QUOTES_NOT_FOUND AFTER_TURN', 'CASE_QUOTES_NOT_FOUND SUBSTRING']) {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-quotes-failed-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+
+    const envelope = parseSingleEnvelope((await runRunner({ prompt, cwd })).stdout);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/, prompt);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q', prompt);
+  }
+});
+
+test('uses an exact stderr line when there is no terminal result', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-gone-stderr-'));
+  writeSession(cwd, 'conversation-q', fakeState);
+  const result = await runRunner({ prompt: 'CASE_GONE_CONVERSATION STDERR_ONLY', cwd });
+  const envelope = parseSingleEnvelope(result.stdout);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /no longer exists in agy; rerun with --new-session/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-q');
+});
+
+for (const shape of ['FLAT_PLANNER', 'FLAT_SUBAGENT']) {
+  test(`does not call the conversation gone after a flat step event and the exact stderr line (${shape})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-flat-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    const envelope = parseSingleEnvelope((await runRunner({ prompt: `CASE_GONE_CONVERSATION STDERR_ONLY ${shape}`, cwd })).stdout);
+    assert.equal(envelope.evidence.agy_exit_code, 1);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
+for (const [shape, exitCode] of [['EXIT_3', 3], ['SPARSE_STEP', 1]]) {
+  test(`does not call the conversation gone and records the run as before (${shape})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-record-'));
+    const path = writeSession(cwd, 'conversation-b', fakeState);
+    const newer = JSON.parse(readFileSync(path, 'utf8'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    // A newer record lands mid-run; a run not called gone then records its own conversation.
+    writeFileSync(join(cwd, 'fake-agy-record.json'), JSON.stringify({ path, record: newer }));
+    const envelope = parseSingleEnvelope((await runRunner({ prompt: `CASE_GONE_CONVERSATION ${shape}`, cwd })).stdout);
+    assert.equal(envelope.evidence.agy_exit_code, exitCode);
+    assert.equal(envelope.status, 'error');
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
+for (const shape of ['MALFORMED', 'MALFORMED STDERR_ONLY']) {
+  test(`does not call the conversation gone after a malformed stdout frame (${shape})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-malformed-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    const envelope = parseSingleEnvelope((await runRunner({ prompt: `CASE_GONE_CONVERSATION ${shape}`, cwd })).stdout);
+    assert.equal(envelope.evidence.agy_exit_code, 1);
+    assert.match(envelope.warnings.join('\n'), /Malformed stream event/);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
+test('keeps the last available error message across several results, and never calls such a run gone', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-mixed-results-'));
+  writeSession(cwd, 'conversation-q', fakeState);
+  const envelope = parseSingleEnvelope((await runRunner({ prompt: 'CASE_GONE_CONVERSATION MIXED_RESULTS', cwd })).stdout);
+  assert.equal(envelope.status, 'error');
+  assert.equal(envelope.evidence.agy_error?.message, 'quota exhausted for this model');
+  assert.match(envelope.warnings.join('\n'), /Antigravity reported error: "quota exhausted for this model"/);
+  assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+  assert.equal(readSession(cwd, fakeState), 'conversation-q');
+});
+
+for (const scenario of ['SUCCESS_RESULT', 'DIFFERENT_ERROR', 'MISSING_TURNS', 'MULTIPLE_RESULTS', 'PRINT_TIMEOUT', 'HANG', 'OVERFLOW']) {
+  test(`does not call the conversation gone despite the exact not-found stderr line (${scenario})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    const result = await runRunner({
+      prompt: `CASE_GONE_CONVERSATION ${scenario}`,
+      cwd,
+      timeout: scenario === 'HANG' ? '50ms' : '5s',
+    });
+    const envelope = parseSingleEnvelope(result.stdout);
+    assert.equal(envelope.evidence.agy_exit_code, 1);
+    if (scenario === 'SUCCESS_RESULT') assert.equal(envelope.evidence.agy_status, 'SUCCESS');
+    if (scenario === 'HANG') assert.match(envelope.warnings.join('\n'), /timed out and was stopped/);
+    if (scenario === 'OVERFLOW') assert.match(envelope.warnings.join('\n'), /output exceeded the 16 MiB limit/);
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
 
 test('refuses a grant when no session was ever recorded for the workspace', async () => {
   const result = await runRunner({ extraArgs: ['--grant', 'command(git status)'] });

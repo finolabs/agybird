@@ -61,10 +61,14 @@ Allow-rule syntax, verified against `agy` 1.1.9 through 1.4.2. The rule names th
 | `command(git rev-parse)` | Shell commands by prefix; `git` matches `git add` but not `github`. |
 | `read_file(/path/to/file)` | Reading that file; a directory target allows reading anything inside it. |
 | `write_file(/path/to/file)` | Writing that path. |
-| `mcp(server/tool)` | One MCP tool. |
+| `mcp(server/tool)` | One MCP tool. A server-wide `mcp(server)` was reported not to match that server's tools (`agy` 1.5.26), so grant each tool, such as `mcp(lightpanda/goto)`. |
 | `read_url(example.com)` / `execute_url(127.0.0.1)` | Network reads and local URL execution. Since 1.1.28 reading a URL asks first by default, so a headless run needs a `read_url` rule. |
 
 `agy` 1.2.2 deprecated `unsandboxed(...)` rules and warns about them at startup; authorize the command with `command(...)` instead. The runner no longer accepts `unsandboxed` in `--grant`. A denial message can still read `permission check failed for unsandboxed "..."`; the rule it needs is the `command(...)` one the runner suggests.
+
+Repeat `--grant` once per rule. In zsh, build the arguments as an array (`grants=(--grant 'mcp(lightpanda/goto)' --grant 'mcp(lightpanda/html)')`, then `"${grants[@]}"`): an unquoted variable holding several flags reaches the runner as one word and fails with `Unknown option`.
+
+A local server is out of reach of Antigravity's agent: the `agy` 1.5.26 sandbox refused a browser MCP's connection to `127.0.0.1` (`CouldntConnect`) while the server answered on the same Mac. Review a local UI from screenshots or the source instead, or serve it at a public test URL the user controls.
 
 Targets are matched as regular expressions, so literal `.` must be escaped: `command(launchctl unload ~/Library/LaunchAgents/ing\.paperclip\.server\.plist)`.
 
@@ -76,6 +80,8 @@ Rules live in one of two places, both outside the repository:
 A conversation is bound to its project when it is created, so the runner resolves a project for the workspace on every run and passes `--project`. The first Agybird run in a repository Antigravity has not seen before therefore creates one small file under `~/.gemini/config/projects/`. That file persists; only the grants inside it follow `--grant-scope`.
 
 The runner also keeps the workspace's conversation id under `~/.agybird/sessions/`, one file per workspace, so a follow-up run resumes instead of starting over. Deleting a record only forces the next run to begin a new conversation; it destroys nothing in Antigravity.
+
+If the conversation recorded for a workspace no longer exists in `agy` (deleted, or removed by `agy conversations clean`), the run ends `error` and says so, and the record is left as it is. Rerun with `--new-session` to start a new conversation; that run records the new one. Through the companion the warning says to rerun the same command with `--fresh`.
 
 While a grant is applied the runner holds a lock for that workspace, because a grant is visible to every conversation under the same Antigravity project. A run that would use a different conversation is refused until the grant is released, and reports which of the two it was. A run resuming the same conversation proceeds, since the grant was approved for it.
 
@@ -94,3 +100,7 @@ When a model's quota runs out, agy exits 3 with status `RESOURCE_EXHAUSTED` (cod
 Keep the status as `partial` or `error`, preserve the sanitized warning, and check `agy --version` against current official [headless documentation](https://antigravity.google/docs/cli/headless) and `agy changelog`. Do not guess a new event schema from prose output.
 
 A `partial` with a warning that `--print-timeout` expired means the turn was cut short; rerun with a longer `--timeout` in the same session. Since `agy` 1.5.0 that timeout also exits 3 and prints an `AGY_ERROR` line with status `DEADLINE_EXCEEDED`, which appears in `evidence.agy_error` on the `partial` envelope; it is not a quota or service problem. An `error` after exit code 3 means the agent or model API failed mid-turn (agy prints an `AGY_ERROR` line on stderr and records terminal error in the stream). The runner parses agy's error into `evidence.agy_error` (`{ status, error_code, retryable, message }`, or `null` when none was reported) and adds a warning quoting agy's message after the exit-code notice, while keeping raw diagnostics such as `error_id` out of the envelope. Rerun the follow-up in the same session or check quota and service status.
+
+## Jobs or the review gate are gone after an upgrade
+
+The job store now uses `CLAUDE_PLUGIN_DATA` only when it is Agybird's own data folder: its folder name starts with `agybird`, followed by `-` or nothing else. A sibling plugin whose folder name starts with `agybird-` still matches, so its `CLAUDE_PLUGIN_DATA` would be taken as Agybird's; set `AGYBIRD_JOBS_DIR` to pin the store to one folder. A shell that inherited another plugin's `CLAUDE_PLUGIN_DATA` used to keep Agybird's jobs and settings in `<that folder>/jobs`; after the upgrade they are no longer found there, so `status` lists no earlier jobs and a review gate turned on from that shell is off. While the repository has no review gate setting in the new store, the Stop hook checks only that one setting in the old store; when it is on, the hook says the gate was skipped and does not review. Nothing is deleted. To see or fetch the old jobs, run the companion with `AGYBIRD_JOBS_DIR` set to that `jobs` folder, for example `AGYBIRD_JOBS_DIR="<that folder>/jobs" node <plugin root>/scripts/companion.mjs status`. To get the review gate back, run `/agybird:setup --enable-review-gate` again in each repository that had it, without `AGYBIRD_JOBS_DIR` set, so the setting lands in the new store.

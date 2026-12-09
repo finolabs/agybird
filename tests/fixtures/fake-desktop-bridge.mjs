@@ -223,7 +223,9 @@ function controls() {
   return [
     { depth: 2, role: 'AXHeading', label: 'Agent said' },
     { depth: 2, role: 'AXGroup', label: '' },
-    { depth: 3, role: 'AXStaticText', label: '', value: String(currentReply() ?? '') },
+    // imageReply: a finished reply with no text on screen (an image); Copy
+    // still gives it as written (`reply`).
+    state.imageReply ? { depth: 3, role: 'AXImage', label: 'diagram.png' } : { depth: 3, role: 'AXStaticText', label: '', value: String(currentReply() ?? '') },
     { depth: 2, role: 'AXGroup', label: 'Response actions' },
     { depth: 3, role: 'AXButton', label: 'Copy' },
     { depth: 2, role: 'AXButton', label: 'Stop execution' },
@@ -449,11 +451,12 @@ function answer() {
       // Read before the count drops, as the app shows it during this read.
       const shownTitle = title();
       let own;
+      let shownReply;
       try {
         if (args[0] !== undefined) own = decisions.ownConversation(screenNodes(false), args[0]);
         // As desktop-ax.js reads them: only inside the one titled conversation.
         decisions.running(screenNodes(true));
-        decisions.reply(screenNodes(true));
+        shownReply = decisions.reply(screenNodes(true));
         decisions.dialogs(screenNodes(true));
       } catch (error) {
         return { error: error.message };
@@ -474,7 +477,7 @@ function answer() {
       if (running && !state.stuck) state.runningPolls -= 1;
       let reply = null;
       if (lagging || dialog) reply = state.replyBeforeDialog ?? null;
-      else if (state.sent && !running) reply = currentReply();
+      else if (state.sent && !running) reply = state.imageReply ? shownReply : currentReply();
       // agentError: the app shows an error where the reply goes.
       if (state.sent && !running && state.agentError) reply = null;
       return {
@@ -658,6 +661,12 @@ function answer() {
       state.shownElsewhere = elsewhere;
       const missing = state.sidebarMissing || (state.sidebarMissingAfter !== undefined && state.sidebarReads.length > state.sidebarMissingAfter);
       if (state.sidebarUngrouped) return { grouped: false, statuses: [] };
+      // ungroupedAfterSeeAll: the read right after See all shows title-only
+      // rows, and the sidebar folds back behind See all for the next read.
+      if (state.ungroupedAfterSeeAll && state.seeAll) {
+        state.seeAll = false;
+        return { grouped: false, statuses: [] };
+      }
       // sidebarMore: the run's row hides behind "See all (N)" until it is
       // pressed (sidebarMoreAfter: only once more than that many reads were made).
       const hides = state.sidebarMoreAfter === undefined || state.sidebarReads.length > state.sidebarMoreAfter;

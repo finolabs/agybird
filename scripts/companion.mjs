@@ -16,6 +16,7 @@ import {
   isJobId,
   jobsRoot,
   killTree,
+  legacyJobsRoot,
   markCancelled,
   listJobs,
   logPath,
@@ -35,6 +36,8 @@ import { chooseModel, readQuota, TIERS } from './lib/quota.mjs';
 import { coveringLimits } from './lib/quota.mjs';
 import { processAlive, withJobLock } from './lib/jobs.mjs';
 import { assertTransportSupported, checkTransport, resolveTransport } from './lib/transport.mjs';
+import { callBridge } from './lib/desktop-bridge.mjs';
+import { supportedVersion } from './lib/desktop-state.mjs';
 // agybird:desktop-end
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -128,7 +131,7 @@ export function parseFlags(argv, spec) {
 
 export function timeoutMs(timeout) {
   const match = /^(\d+)(ms|s|m)$/.exec(timeout);
-  if (!match) throw new Error(`Invalid timeout: ${timeout}`);
+  if (!match) throw new Error(`Invalid timeout: ${timeout} (a whole number with ms, s or m, such as 90s or 25m)`);
   return Number(match[1]) * { ms: 1, s: 1_000, m: 60_000 }[match[2]];
 }
 
@@ -376,6 +379,10 @@ async function executeJob(directory, job, env) {
       }
     }
     // agybird:desktop-end
+    // The runner's retry hint names its own flag; the companion's is --fresh.
+    if (Array.isArray(envelope?.warnings)) {
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh')) };
+    }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
     writeFileSync(renderedPath(directory, job.id), rendered, { mode: 0o600 });
@@ -1025,6 +1032,17 @@ async function commandSetup(argv, env) {
     Object.assign(report, { transport: null, transportSource: 'invalid' });
     report.problems.push(`${error.message} Run setup with --transport cli or --transport desktop (with --here for this repository's config) to replace it.`);
   }
+  // On the CLI transport, say when the app the desktop transport drives is open.
+  // The probe reads the running app and its version; it presses nothing.
+  if (report.transport === 'cli' && process.platform === 'darwin') {
+    try {
+      const probe = await callBridge(['probe'], { env, timeoutMs: 10_000 });
+      // supported: the runner's own version check, so setup suggests no switch it would refuse.
+      report.desktop = { running: probe.pid !== null && probe.pid !== undefined, version: probe.version ?? null, supported: supportedVersion(probe.version, { allowVersion: env.AGYBIRD_DESKTOP_ALLOW_VERSION === '1' }) };
+    } catch {
+      report.desktop = { running: false, version: null, supported: false };
+    }
+  }
   // agybird:desktop-end
   try {
     const binary = resolveAgyBinary(env);
@@ -1050,6 +1068,8 @@ async function commandSetup(argv, env) {
     // agybird:desktop-start
     `Transport: ${report.transport} (${report.transportSource})`,
     `Archive finished desktop conversations: ${report.archiveFinished ? 'on' : 'off'}`,
+    ...(report.desktop?.running && report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ' --here' : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
+    ...(report.desktop?.running && !report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? '(unknown version)'} is open; the desktop transport does not support this version`] : []),
     // agybird:desktop-end
     ...report.limits.map((limit) => `Quota: ${limit.label} (${limit.window}) ${limit.remaining}%, resets ${localTime(limit.resetAt)}`),
     ...report.problems.map((problem) => `Problem: ${problem}`),
@@ -1059,10 +1079,11 @@ async function commandSetup(argv, env) {
 
 // agybird:image-start
 async function commandImage(argv, env) {
-  const { options, positional } = parseFlags(argv, { ...COMMON, '--reference': 'list', '--background': 'flag', '--timeout': 'value' });
+  const { options, positional } = parseFlags(argv, { ...COMMON, '--reference': 'list', '--background': 'flag', '--fresh': 'flag', '--timeout': 'value' });
   const text = positional.join(' ').trim() || (await readStdin()).trim();
   if (!text) throw new Error('Describe the image to generate or the edit to make.');
   const runnerArgs = [];
+  if (options.fresh) runnerArgs.push('--new-session');
   for (const reference of options.reference ?? []) runnerArgs.push('--reference', resolve(reference));
   const request = { category: 'image', mode: 'write', timeout: options.timeout ?? '10m', runnerArgs, prompt: text };
   const cwd = options.cwd ?? process.cwd();
@@ -1113,7 +1134,16 @@ async function stopGate(env) {
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   let scope;
   try {
-    if (readConfig(cwd, env).reviewGate !== true) return;
+    const reviewGate = readConfig(cwd, env).reviewGate;
+    if (reviewGate !== true) {
+      // A gate turned on in the store a foreign CLAUDE_PLUGIN_DATA used to pick
+      // is only reported, never run: nothing else is read from that store.
+      const legacy = reviewGate === undefined ? legacyJobsRoot(env) : null;
+      if (legacy && readConfig(cwd, { ...env, AGYBIRD_JOBS_DIR: legacy }).reviewGate === true) {
+        hookNotice('it was turned on in an older settings store that is no longer read; run /agybird:setup --enable-review-gate to turn it on again.');
+      }
+      return;
+    }
     scope = collectScope({ cwd, scope: 'working-tree', deadline: deadlineAt });
   } catch (error) {
     hookNotice(error.message);

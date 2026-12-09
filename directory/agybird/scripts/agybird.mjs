@@ -332,6 +332,20 @@ export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
   return path;
 }
 
+// Only a complete startup failure, exit 1, can show that a conversation is gone
+// (exit 3 is a mid-turn agent or model failure). The structured evidence must come from the only terminal result; stderr is
+// used only for older streams that have none. A stdout line that is no event
+// may hide turn activity, so it rules the diagnosis out.
+function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, conversationId) {
+  if (exitCode !== 1 || timedOut || overflowed || parsed.sawTurnActivity || parsed.sawMalformedEvent
+    || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
+  const notice = `conversation "${conversationId}" not found`;
+  if (parsed.sawTerminalResult) {
+    return parsed.terminalResults === 1 && parsed.agyStatus === 'ERROR' && parsed.terminalError === notice && parsed.numTurns === 0;
+  }
+  return String(stderr ?? '').split(/\r?\n/).includes(`error: ${notice}`);
+}
+
 // Through a temporary file and a rename, so an interrupted write can never leave
 // a half-written file behind — which is what makes one unreadable in the first place.
 function writeJsonAtomically(path, value) {
@@ -744,8 +758,7 @@ function firstDefined(...values) {
   return values.find((value) => value !== undefined && value !== null);
 }
 
-function normalizeToolEvent(event) {
-  const step = firstDefined(event.step, event.step_update, event.data?.step, event.update, event);
+function normalizeToolEvent(event, step) {
   const toolInfo = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : {};
   const name = firstDefined(
     step.tool_name,
@@ -790,8 +803,7 @@ function mergeToolCall(toolCalls, update) {
   toolCalls.set(update.id, existing);
 }
 
-function normalizeSubagentInfo(event) {
-  const step = firstDefined(event.step, event.step_update, event.data?.step, event.update, event);
+function normalizeSubagentInfo(step) {
   if (!step || typeof step !== 'object') return [];
   const subagentInfo = step.subagent_info && typeof step.subagent_info === 'object' ? step.subagent_info : null;
   const rawSubagents = subagentInfo
@@ -853,9 +865,15 @@ export function createStreamParser() {
     usage: null,
     deniedActions: [],
     sawTerminalResult: false,
+    terminalResults: 0,
     agyStatus: null,
     finishedReason: null,
     error: null,
+    // The error of the last terminal result alone (null when it has none).
+    terminalError: null,
+    numTurns: null,
+    sawTurnActivity: false,
+    sawMalformedEvent: false,
   };
 
   function processLine(line) {
@@ -866,6 +884,7 @@ export function createStreamParser() {
       event = JSON.parse(line);
     } catch {
       state.warnings.push(`Malformed stream event at line ${lineNumber}`);
+      state.sawMalformedEvent = true;
       return;
     }
 
@@ -887,10 +906,17 @@ export function createStreamParser() {
       state.conversationId,
     );
 
-    const toolUpdate = normalizeToolEvent(event);
+    const step = firstDefined(event.step, event.step_update, event.data?.step, event.update);
+    const toolUpdate = normalizeToolEvent(event, step ?? event);
     if (toolUpdate) mergeToolCall(state.toolCalls, toolUpdate);
+    const subagents = normalizeSubagentInfo(step ?? event);
+    // A step counts whether nested or flat: a flat event names its own step
+    // (a planner step, say) or adds a subagent. A step event counts even with
+    // nothing in it.
+    const flatStep = !step && (firstDefined(event.step_type, event.step_index, event.step_id) !== undefined || subagents.length > 0);
+    const stepEvent = typeof eventName === 'string' && /^step(_|$)/.test(eventName);
+    if (toolUpdate || (step && typeof step === 'object') || flatStep || stepEvent) state.sawTurnActivity = true;
 
-    const subagents = normalizeSubagentInfo(event);
     const subagentStepDone = COMPLETED_STATUS.includes(toolUpdate?.status);
     for (const sub of subagents) {
       const key = sub.conversation_id ?? `${sub.type_name}-${state.subagents.size}`;
@@ -900,12 +926,14 @@ export function createStreamParser() {
 
     if (eventName === 'result') {
       state.sawTerminalResult = true;
+      state.terminalResults += 1;
       state.agyStatus = String(firstDefined(
         terminal.status,
         terminal.subtype,
         terminal.is_error ? 'error' : 'success',
       ));
       state.finishedReason = firstDefined(terminal.finished_reason, null);
+      state.numTurns = firstDefined(terminal.num_turns, null);
       state.structuredOutput = firstDefined(terminal.structured_output, terminal.structuredOutput, state.structuredOutput);
       state.response = firstDefined(
         state.structuredOutput,
@@ -915,11 +943,11 @@ export function createStreamParser() {
         state.response,
       );
       state.usage = firstDefined(terminal.usage, terminal.stats, state.usage);
-      const rawError = firstDefined(terminal.error, event.error);
-      const extractedError = extractStreamError(rawError);
-      if (extractedError !== null) {
-        state.error = extractedError;
-      }
+      // `error` keeps the last message any result gave, for the evidence and
+      // the warning; `terminalError` is this result's own, read with its
+      // status and turn count.
+      state.terminalError = extractStreamError(firstDefined(terminal.error, event.error));
+      if (state.terminalError !== null) state.error = state.terminalError;
       if (Array.isArray(terminal.denied_actions)) {
         state.deniedActions = normalizeDeniedActions(terminal.denied_actions);
       }
@@ -1332,7 +1360,7 @@ export function killDeadline(timeout) {
 
 export function timeoutToMilliseconds(timeout) {
   const match = /^(\d+)(ms|s|m)$/.exec(timeout);
-  if (!match) throw new Error(`Invalid timeout: ${timeout}`);
+  if (!match) throw new Error(`Invalid timeout: ${timeout} (a whole number with ms, s or m, such as 90s or 25m)`);
   const factors = { ms: 1, s: 1_000, m: 60_000 };
   return Number(match[1]) * factors[match[2]];
 }
@@ -1536,6 +1564,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // before it could remove. The user is told, rather than it being fixed invisibly.
     const recovered = recoverAbandonedGrants(stateDirectory);
 
+    const fromRecord = options.conversation === undefined;
     const resumed = resolveSession(options, stateDirectory);
     if (resumed !== null) {
       options.conversation = resumed;
@@ -1586,7 +1615,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const parser = createStreamParser();
     parser.push(execution.stdout);
     const parsed = parser.finish();
-    if (parsed.conversationId && !options.noRecord) {
+    // agy 1.5.x ends at once, exit 1, when the resumed conversation no longer
+    // exists (deleted, or `agy conversations clean`); before, it started a new
+    // one. Its result still names that conversation, so it is never recorded.
+    const gone = resumed !== null && conversationGone(parsed, execution, resumed);
+    // Last writer wins, as before, a run that resumed the recorded id included.
+    if (!gone && parsed.conversationId && !options.noRecord) {
       writeSession(options.cwd, parsed.conversationId, stateDirectory);
     }
     let outcome = classifyOutcome({
@@ -1597,6 +1631,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       options,
     });
 
+    // The record is left as it is: starting over is the user's call.
+    if (gone) {
+      const warning = fromRecord
+        ? `The conversation recorded for this workspace (${resumed}) no longer exists in agy; rerun with --new-session to start a new one.`
+        : `The conversation ${resumed} passed with --conversation does not exist in agy.`;
+      outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, warning] };
+    }
     if (execution.timedOut) {
       outcome = { ...outcome, status: 'error', warnings: [...outcome.warnings, `agy timed out and was stopped ${killGrace(options.timeout)}ms after the ${options.timeout} print timeout`] };
     }

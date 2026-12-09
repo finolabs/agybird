@@ -16,6 +16,7 @@ import {
   isJobId,
   jobsRoot,
   killTree,
+  legacyJobsRoot,
   markCancelled,
   listJobs,
   logPath,
@@ -116,7 +117,7 @@ export function parseFlags(argv, spec) {
 
 export function timeoutMs(timeout) {
   const match = /^(\d+)(ms|s|m)$/.exec(timeout);
-  if (!match) throw new Error(`Invalid timeout: ${timeout}`);
+  if (!match) throw new Error(`Invalid timeout: ${timeout} (a whole number with ms, s or m, such as 90s or 25m)`);
   return Number(match[1]) * { ms: 1, s: 1_000, m: 60_000 }[match[2]];
 }
 
@@ -278,6 +279,10 @@ async function executeJob(directory, job, env) {
       },
     });
     let { envelope } = await runOnce(request);
+    // The runner's retry hint names its own flag; the companion's is --fresh.
+    if (Array.isArray(envelope?.warnings)) {
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh')) };
+    }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
     writeFileSync(renderedPath(directory, job.id), rendered, { mode: 0o600 });
@@ -773,7 +778,16 @@ async function stopGate(env) {
   const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
   let scope;
   try {
-    if (readConfig(cwd, env).reviewGate !== true) return;
+    const reviewGate = readConfig(cwd, env).reviewGate;
+    if (reviewGate !== true) {
+      // A gate turned on in the store a foreign CLAUDE_PLUGIN_DATA used to pick
+      // is only reported, never run: nothing else is read from that store.
+      const legacy = reviewGate === undefined ? legacyJobsRoot(env) : null;
+      if (legacy && readConfig(cwd, { ...env, AGYBIRD_JOBS_DIR: legacy }).reviewGate === true) {
+        hookNotice('it was turned on in an older settings store that is no longer read; run /agybird:setup --enable-review-gate to turn it on again.');
+      }
+      return;
+    }
     scope = collectScope({ cwd, scope: 'working-tree', deadline: deadlineAt });
   } catch (error) {
     hookNotice(error.message);

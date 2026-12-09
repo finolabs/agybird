@@ -311,6 +311,7 @@ function reply(nodes, read) {
   const depth = nodes[heading].depth;
   const start = subtreeEnd(nodes, heading);
   if (start >= nodes.length || nodes[start].depth !== depth || nodes[start].role !== 'AXGroup') return null;
+  if (errorButton(nodes) >= 0) return null;
   const end = replyEnd(nodes, heading, nodes.length);
   const lines = [];
   for (let index = start; index < end; index += 1) {
@@ -322,14 +323,25 @@ function reply(nodes, read) {
 // The error the app shows in place of the last reply (2.36 draws it as a
 // button "Error <text>" right under `Agent said`, such as a quota error), or
 // null when the last reply is a reply.
+// 2.38 puts step groups (`Worked for 5s`) between the heading and the button.
 function agentError(nodes) {
+  const button = errorButton(nodes);
+  return button < 0 ? null : nodes[button].label.replace(/^Error\s*/, '').trim() || 'Error';
+}
+
+// The index of the last reply's `Error <text>` button, the first control at the
+// heading's depth after its step groups; -1 without one.
+function errorButton(nodes) {
   const headings = withinConversation(nodes, (node) => node.role === 'AXHeading' && node.label === 'Agent said', 'Agent said');
-  if (headings.length === 0) return null;
+  if (headings.length === 0) return -1;
   const heading = headings[headings.length - 1];
-  const start = subtreeEnd(nodes, heading);
-  const node = nodes[start];
-  if (!node || node.depth !== nodes[heading].depth || node.role !== 'AXButton' || !/^Error\b/.test(node.label)) return null;
-  return node.label.replace(/^Error\s*/, '').trim() || 'Error';
+  const depth = nodes[heading].depth;
+  for (let at = subtreeEnd(nodes, heading); at < nodes.length && nodes[at].depth === depth; at = subtreeEnd(nodes, at)) {
+    const node = nodes[at];
+    if (node.role === 'AXButton' && /^Error\b/.test(node.label)) return at;
+    if (node.role !== 'AXGroup' || node.label === 'Response actions') return -1;
+  }
+  return -1;
 }
 
 // How a new conversation opens. 2.35 lists each project in the sidebar, its
@@ -455,14 +467,52 @@ function sidebarRows(nodes, read) {
   return rows;
 }
 
+const GROUP_HEADINGS = SIDEBAR_STATUSES.concat('Unread');
+// Whether the sidebar shows a conversation row with its title text alone: a
+// link under a status or `… Conversations` heading, so a navigation link above
+// the list is not one.
+function titleOnlyRow(nodes, range, read) {
+  const textOf = read || readNode;
+  let listed = false;
+  for (let index = range.start; index < range.end; index += 1) {
+    const node = nodes[index];
+    if (node.role === 'AXHeading' && (GROUP_HEADINGS.indexOf(node.label) >= 0 || /Conversations$/.test(node.label))) listed = true;
+    if (!listed || node.role !== 'AXLink' || !node.label) continue;
+    const row = parentOf(nodes, index);
+    if (row < range.start) continue;
+    const texts = [];
+    for (let at = row + 1; at < subtreeEnd(nodes, row); at += 1) if (nodes[at].role === 'AXStaticText') texts.push(String(textOf(nodes[at])).trim());
+    if (texts.length === 1 && texts[0] === node.label) return true;
+  }
+  return false;
+}
+
+// Whether an open conversation shows 2.38's `Breadcrumb` group, outside the
+// sidebar, with its project and title; 2.36 has none.
+function breadcrumb(nodes, range, read) {
+  const textOf = read || readNode;
+  return nodes.some((node, index) => {
+    if (node.role !== 'AXGroup' || node.label !== 'Breadcrumb' || (index >= range.start && index < range.end)) return false;
+    const texts = [];
+    for (let at = index + 1; at < subtreeEnd(nodes, index); at += 1) if (nodes[at].role === 'AXStaticText') texts.push(String(textOf(nodes[at])).trim());
+    return ['Project: ', 'Conversation: '].every((prefix) => texts.some((text) => text.indexOf(prefix) === 0));
+  });
+}
+
 // The sidebar rows of `title` in `project`, with whether the read showed any
 // status heading in the sidebar at all (a sidebar grouped some other way, or
-// no single sidebar, shows none).
+// no single sidebar, shows none). 2.38 shows each row's title alone, so no
+// row can be matched to a project: with such a row, or an open conversation's
+// breadcrumb, and no row that names a project, the sidebar counts as ungrouped,
+// and on-screen polling decides the turn. Headings with no visible row
+// (collapsed or empty) alone say nothing either way.
 function sidebarState(nodes, title, project, read) {
   const range = sidebarRange(nodes);
   let grouped = false;
-  if (range) for (let at = range.start; at < range.end; at += 1) if (nodes[at].role === 'AXHeading' && SIDEBAR_STATUSES.indexOf(nodes[at].label) >= 0) grouped = true;
-  const rows = sidebarRows(nodes, read).filter((row) => row.title === title && row.project === project);
+  if (range) for (let at = range.start; at < range.end; at += 1) if (nodes[at].role === 'AXHeading' && GROUP_HEADINGS.indexOf(nodes[at].label) >= 0) grouped = true;
+  const all = sidebarRows(nodes, read);
+  if (grouped && all.length === 0 && (titleOnlyRow(nodes, range, read) || breadcrumb(nodes, range, read))) grouped = false;
+  const rows = all.filter((row) => row.title === title && row.project === project);
   return { grouped, rows };
 }
 

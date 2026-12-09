@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -34,7 +34,9 @@ test('job ids are unique and validated', () => {
 });
 
 test('the store root follows plugin data, then the home folder', () => {
-  assert.equal(jobsRoot({ CLAUDE_PLUGIN_DATA: '/data' }), join('/data', 'jobs'));
+  assert.equal(jobsRoot({ CLAUDE_PLUGIN_DATA: join('/data', 'agybird-finolabs') }), join('/data', 'agybird-finolabs', 'jobs'));
+  // finolabs/agybird#63: another plugin's data folder, inherited by a shell, is not Agybird's.
+  assert.equal(jobsRoot({ CLAUDE_PLUGIN_DATA: join('/data', 'codex-openai-codex') }), join(homedir(), '.agybird', 'jobs'));
   assert.equal(jobsRoot({ PLUGIN_DATA: '/codex' }), join('/codex', 'jobs'));
   assert.equal(jobsRoot({ AGYBIRD_JOBS_DIR: '/x', CLAUDE_PLUGIN_DATA: '/data' }), '/x');
 });

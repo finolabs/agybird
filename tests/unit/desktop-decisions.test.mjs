@@ -234,6 +234,42 @@ test('a dialog, Stop, Copy or reply outside the verified conversation is refused
   assert.equal(running(bareOwn), false);
 });
 
+test('a 2.38 error after a worked-for step is the agent error, not an empty reply', () => {
+  const { agentError, reply } = loadAxDecisions();
+  // 2.38: `Agent said`, a `Worked for 5s` step group, then the Error button, then Response actions.
+  const nodes = bare(TITLE,
+    node(2, 'AXHeading', 'You said'),
+    node(3, 'AXStaticText', '', `Explain README.md.\n${MARK}`),
+    node(2, 'AXHeading', 'Agent said'),
+    node(3, 'AXStaticText', '', 'Agent said'),
+    node(2, 'AXGroup'),
+    node(3, 'AXButton', 'Worked for 5s'),
+    node(2, 'AXButton', 'Error Third-party quota reached. Resets in 4h16m1s.'),
+    node(3, 'AXStaticText', '', 'Error'),
+    node(2, 'AXGroup', 'Response actions'),
+    node(3, 'AXButton', 'Copy'),
+  );
+  assert.equal(agentError(nodes), 'Third-party quota reached. Resets in 4h16m1s.');
+  assert.equal(reply(nodes), null, 'an error in place of the reply is no reply');
+});
+
+test('a finished reply with no text (an image) but its own response actions is a reply, and Copy is found in them', () => {
+  const nodes = bare(TITLE,
+    node(2, 'AXHeading', 'You said'),
+    node(3, 'AXStaticText', '', `Draw a diagram.\n${MARK}`),
+    node(2, 'AXHeading', 'Agent said'),
+    node(3, 'AXStaticText', '', 'Agent said'),
+    node(2, 'AXGroup'),
+    node(3, 'AXButton', 'Worked for 5s'),
+    node(2, 'AXGroup'),
+    node(3, 'AXImage', 'diagram.png'),
+    node(2, 'AXGroup', 'Response actions'),
+    node(3, 'AXButton', 'Copy'),
+  );
+  assert.equal(reply(nodes), '', 'a finished reply with no text is complete, its text empty');
+  assert.equal(nodes[chooseCopy(nodes, TITLE, NONCE)].label, 'Copy');
+});
+
 test('a single conversation pane still yields its dialog, Stop, Copy and reply, all inside it', () => {
   const nodes = bare(TITLE, pane(`Explain README.md.\n${MARK}`, { dialog: 'Allow running ls?' }));
   const start = nodes.findIndex((entry) => entry.role === 'AXWebArea' && entry.label === TITLE);
@@ -530,6 +566,54 @@ test('the sidebar reads each row under its status heading, matched by title and 
   assert.equal(shown.grouped, true);
   assert.deepEqual(JSON.parse(JSON.stringify(shown.rows.map((row) => row.status))), ['Blocked', 'Idle'], 'a namesake in another project is not the run\'s');
   assert.deepEqual(sidebarState(sidebarNodes().filter((node) => !/^(In Progress|Blocked|Idle)$/.test(node.label)), 'Other Task', 'agybird').grouped, false);
+});
+
+test('a 2.38 sidebar, whose rows show no project, leaves the turn to on-screen polling', () => {
+  const { sidebarState } = loadAxDecisions();
+  // 2.38: each row shows its title alone, and a collapsed group hides its rows.
+  const titleOnly = sidebarNodes().filter((node) => !(node.role === 'AXStaticText' && /^(studio|huly-skill|agybird)$/.test(node.value)));
+  const shown = sidebarState(titleOnly, 'Code Review', 'agybird');
+  assert.equal(shown.grouped, false, 'rows that do not name their project cannot be matched to the run');
+  assert.equal(shown.rows.length, 0);
+});
+
+test('status headings with no visible row, collapsed or empty, stay a grouped sidebar', () => {
+  const { sidebarState } = loadAxDecisions();
+  const nodes = [
+    { depth: 0, role: 'AXWindow', label: 'Antigravity' },
+    { depth: 16, role: 'AXGroup', label: 'Sidebar' },
+    // A navigation link above the conversation list is not a conversation row.
+    { depth: 24, role: 'AXGroup', label: '' },
+    { depth: 27, role: 'AXLink', label: 'New Conversation' },
+    { depth: 28, role: 'AXStaticText', label: '', value: 'New Conversation' },
+    { depth: 25, role: 'AXHeading', label: 'Conversations' },
+    { depth: 27, role: 'AXHeading', label: 'Unread' },
+    { depth: 27, role: 'AXHeading', label: 'Idle' },
+  ];
+  const shown = sidebarState(nodes, 'Code Review', 'agybird');
+  assert.equal(shown.grouped, true, 'no row shows that the sidebar lacks project names');
+  assert.equal(shown.rows.length, 0);
+});
+
+test('a 2.38 sidebar with every group collapsed is known by the open conversation\'s breadcrumb', () => {
+  const { sidebarState } = loadAxDecisions();
+  const sidebar = [
+    node(0, 'AXWindow', 'Antigravity'),
+    node(16, 'AXGroup', 'Sidebar'),
+    node(25, 'AXHeading', 'Conversations'),
+    node(27, 'AXHeading', 'Unread'),
+    node(27, 'AXHeading', 'Idle'),
+  ];
+  const breadcrumb = [
+    node(16, 'AXGroup', 'Breadcrumb'),
+    node(18, 'AXStaticText', '', 'Project: agybird'),
+    node(18, 'AXStaticText', '', 'Conversation: Code Review'),
+  ];
+  const shown = sidebarState([...sidebar, ...breadcrumb], 'Code Review', 'agybird');
+  assert.equal(shown.grouped, false, '2.38 names no project on a row, shown or hidden');
+  assert.equal(shown.rows.length, 0);
+  assert.equal(sidebarState([...sidebar, ...breadcrumb.slice(0, 2)], 'Code Review', 'agybird').grouped, true, 'a group without both texts is not the breadcrumb');
+  assert.equal(sidebarState([...sidebarNodes(), ...breadcrumb], 'Code Review', 'agybird').grouped, true, 'rows that name their project keep the sidebar grouped');
 });
 
 test('only the one Sidebar group is read: conversation text shaped like a row or a heading is not', () => {

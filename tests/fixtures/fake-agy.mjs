@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,8 +38,90 @@ if (prompt === '/usage') {
   process.exit(0);
 }
 
+// agy 1.5.x: an unknown --conversation ends at once, exit 1, before any session.
+if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conversation')) {
+  const id = process.argv[process.argv.indexOf('--conversation') + 1];
+  // Lets a test record a fresh session while this run is still going.
+  const hook = join(process.cwd(), 'fake-agy-record.json');
+  if (existsSync(hook)) {
+    const { path, record } = JSON.parse(readFileSync(hook, 'utf8'));
+    writeFileSync(path, JSON.stringify(record));
+  }
+  const notice = `conversation "${id}" not found`;
+  // A flat step event (no nested step object) before the exact stderr line.
+  if (prompt.includes('FLAT_PLANNER')) emit({ event: 'step_update', conversation_id: id, step_index: 0, state: 'DONE', step_type: 'planner_response' });
+  if (prompt.includes('FLAT_SUBAGENT')) emit({ event: 'step_update', conversation_id: id, subagent_info: { subagents: [{ type_name: 'research', conversation_id: 'sub-conv-flat' }] } });
+  // A step event with no step id, index, type or nested object.
+  if (prompt.includes('SPARSE_STEP')) emit({ event: 'step_update', conversation_id: id });
+  // A frame that is no event, a cut-off step say, before the rest.
+  if (prompt.includes('MALFORMED')) process.stdout.write('{"event":"step_update","step_update":{"step_type":\n');
+  process.stderr.write(`error: ${notice}\n`);
+  if (prompt.includes('HANG')) {
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+  } else if (prompt.includes('OVERFLOW')) {
+    await new Promise((resolve) => process.stderr.write('x'.repeat(16 * 1024 * 1024), resolve));
+  } else if (!prompt.includes('STDERR_ONLY')) {
+    const result = {
+      event: 'result',
+      result: {
+        conversation_id: id,
+        status: prompt.includes('SUCCESS_RESULT') ? 'SUCCESS' : 'ERROR',
+        error: prompt.includes('DIFFERENT_ERROR') ? 'other failure' : notice,
+        ...(prompt.includes('MISSING_TURNS') ? {} : { num_turns: 0 }),
+        finished_reason: prompt.includes('PRINT_TIMEOUT') ? 'print_timeout' : 'error',
+      },
+    };
+    // Two results that each look gone on their own.
+    if (prompt.includes('MULTIPLE_RESULTS')) emit(result);
+    // An ERROR result with a message, then an ERROR result with none.
+    if (prompt.includes('MIXED_RESULTS')) {
+      emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', error: 'quota exhausted for this model', num_turns: 0, finished_reason: 'error' } });
+      delete result.result.error;
+    }
+    emit(result);
+  }
+  // exit 3: the agent or model failed mid-turn.
+  process.exit(prompt.includes('EXIT_3') ? 3 : 1);
+}
+
 function emit(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
+}
+
+// A resumed run holds its result until `fake-agy.release` exists in its folder,
+// so a test can finish a --new-session run in between; a new one ends at once.
+if (prompt.includes('CASE_ORDERED')) {
+  const index = process.argv.indexOf('--conversation');
+  const id = index === -1 ? 'conversation-b' : process.argv[index + 1];
+  const finish = () => {
+    emit({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: id, num_turns: 1 } });
+    process.exit(0);
+  };
+  if (index === -1) finish();
+  writeFileSync(join(process.cwd(), 'fake-agy.started'), id);
+  const { existsSync } = await import('node:fs');
+  setInterval(() => { if (existsSync(join(process.cwd(), 'fake-agy.release'))) finish(); }, 20);
+  await new Promise(() => {});
+}
+
+// A run that only quotes the missing-conversation text: it succeeds, fails after
+// a turn, or fails with the text inside a longer line.
+if (prompt.includes('CASE_QUOTES_NOT_FOUND')) {
+  const id = process.argv[process.argv.indexOf('--conversation') + 1];
+  const notice = `conversation "${id}" not found`;
+  if (prompt.includes('SUBSTRING')) {
+    process.stderr.write(`log: the file says error: ${notice}\n`);
+    emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `tool failed: ${notice}`, num_turns: 0 } });
+    process.exit(1);
+  }
+  process.stderr.write(`error: ${notice}\n`);
+  if (prompt.includes('AFTER_TURN')) {
+    emit({ event: 'step_update', step_update: { conversation_id: id, step_index: 0, state: 'DONE', step_type: 'tool', tool_name: 'view_file' } });
+    emit({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: notice, num_turns: 1 } });
+    process.exit(1);
+  }
+  emit({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: `The log says: error: ${notice}`, num_turns: 1 } });
+  process.exit(0);
 }
 
 emit({ type: 'init', conversation_id: 'fake-conversation' });

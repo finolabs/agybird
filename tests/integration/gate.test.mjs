@@ -42,6 +42,44 @@ test('with the gate off the hook starts nothing', async () => {
   assert.equal(jobCount(run.env), 0);
 });
 
+// A shell that inherited another plugin's CLAUDE_PLUGIN_DATA, whose `jobs`
+// folder the store used before #63; the new store is PLUGIN_DATA.
+function foreignDataEnv() {
+  const env = companionEnv({
+    CLAUDE_PLUGIN_DATA: join(mkdtempSync(join(tmpdir(), 'agybird-c-foreign-')), 'other-plugin-market'),
+    PLUGIN_DATA: mkdtempSync(join(tmpdir(), 'agybird-c-data-')),
+  });
+  delete env.AGYBIRD_JOBS_DIR;
+  return env;
+}
+
+function storeJobCount(root) {
+  return jobCount({ AGYBIRD_JOBS_DIR: root });
+}
+
+for (const oldGate of [true, false]) {
+  test(`a gate left in the old store ${oldGate ? 'is reported' : 'stays silent'} and never reviews`, async () => {
+    const env = foreignDataEnv();
+    const cwd = repository('CASE_REVIEW change');
+    const oldStore = join(env.CLAUDE_PLUGIN_DATA, 'jobs');
+    if (oldGate) {
+      const setup = await runCompanion(['setup', '--enable-review-gate'], { env: { ...env, AGYBIRD_JOBS_DIR: oldStore }, cwd });
+      assert.equal(setup.code, 0);
+    }
+    const run = await gate({ cwd, env, enable: false });
+    assert.equal(run.code, 0);
+    if (oldGate) {
+      const output = JSON.parse(run.stdout);
+      assert.equal(output.decision, undefined);
+      assert.match(output.systemMessage, /Agybird review gate skipped: .*setup --enable-review-gate/);
+    } else {
+      assert.equal(run.stdout.trim(), '');
+    }
+    assert.equal(storeJobCount(oldStore), 0);
+    assert.equal(storeJobCount(join(env.PLUGIN_DATA, 'jobs')), 0);
+  });
+}
+
 test('with no changes the hook starts nothing', async () => {
   const run = await gate({ cwd: repository() });
   assert.equal(run.code, 0);

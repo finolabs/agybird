@@ -893,12 +893,20 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     // Under the app lock: the records are counted, and a project created, by one run at a time.
     // A record whose run is gone is removed, unless it says the app may still
-    // run its task (app): that one counts until the sidebar shows its
-    // conversation alone and Idle, or the user removes it.
+    // run its task (app): that one counts until the evidence that freed its
+    // kept lock, or the sidebar showing its conversation alone and Idle, says
+    // its turn ended, or the user removes it.
     let kept = 0;
     for (const { path, record } of readRecords(runsDir)) {
       if (record.pid === process.pid || recordAlive(record)) continue;
       if (record.app !== true) {
+        rmSync(path, { force: true });
+        continue;
+      }
+      // The evidence that freed the kept app lock shows this run's turn ended.
+      // 2.38's sidebar can show an Idle group, but its rows name no project,
+      // so the check below cannot match a row there.
+      if (ended && record.pid === ended.pid && record.marker === ended.marker) {
         rmSync(path, { force: true });
         continue;
       }
@@ -1205,6 +1213,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           if (error instanceof Cancelled) throw error;
           return { kind: 'error' };
         }
+        // Shown in full, the sidebar may list title-only rows: no miss, the
+        // on-screen reply decides, as for a title-only sidebar read directly.
+        if (side.grouped !== true) return { kind: 'ungrouped' };
       }
       const statuses = (side.statuses ?? []).filter((status) => typeof status === 'string');
       return statuses.length === 0 ? { kind: 'missing' } : { kind: 'rows', statuses };

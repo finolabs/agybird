@@ -48,6 +48,39 @@ test('parses the nested event envelope emitted by agy 1.1.9', () => {
   assert.equal(classifyOutcome({ parsed, exitCode: 0, stderr: '' }).status, 'success');
 });
 
+for (const [shape, payload] of Object.entries({
+  'data.step': { data: { step: { step_type: 'planner_response' } } },
+  update: { update: { step_type: 'planner_response' } },
+})) {
+  test(`counts a planner step in ${shape} as turn activity`, () => {
+    const parser = createStreamParser();
+    parser.push(JSON.stringify({ event: 'step_update', ...payload }));
+    const parsed = parser.finish();
+    assert.deepEqual(parsed.toolCalls, []);
+    assert.equal(parsed.sawTurnActivity, true);
+  });
+}
+
+for (const [shape, event] of Object.entries({
+  'a flat planner step': { event: 'step_update', step_index: 0, state: 'DONE', step_type: 'planner_response' },
+  'a flat event adding a subagent': { event: 'step_update', subagent_info: { subagents: [{ type_name: 'research', conversation_id: 'sub-conv-flat' }] } },
+  'a bare step_update event': { event: 'step_update', conversation_id: 'conv-sparse' },
+})) {
+  test(`counts ${shape} as turn activity`, () => {
+    const parser = createStreamParser();
+    parser.push(`${JSON.stringify(event)}\n`);
+    const parsed = parser.finish();
+    assert.deepEqual(parsed.toolCalls, []);
+    assert.equal(parsed.sawTurnActivity, true);
+  });
+}
+
+test('does not count an init or a result event as turn activity', () => {
+  const parser = createStreamParser();
+  parser.push('{"type":"init","conversation_id":"conv-idle"}\n{"event":"result","result":{"status":"ERROR","num_turns":0}}\n');
+  assert.equal(parser.finish().sawTurnActivity, false);
+});
+
 test('handles chunks split across NDJSON boundaries', () => {
   const parser = createStreamParser();
   parser.push('{"type":"init","conversation_id":"conv-chunk"}\n{"type":"res');

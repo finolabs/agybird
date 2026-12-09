@@ -62,6 +62,24 @@ test('a slug the account does not list is never chosen', () => {
   assert.equal(choice.slug, 'gemini-3.8-flash-low');
 });
 
+test('every tier has a Gemini slug that agy 1.5.26 lists for a Google sign-in', () => {
+  // `agy models` on agy 1.5.26: Neon, Carbon and Hydrogen replace 3.8 Flash and 4 Argon.
+  const listed = parseModels([
+    'gemini-4-neon-low\tGemini 4 Neon (Low)', 'gemini-4-neon-medium\tGemini 4 Neon (Medium)', 'gemini-4-neon-high\tGemini 4 Neon (High)',
+    'gemini-4-carbon-low\tGemini 4 Carbon (Low)', 'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)', 'gemini-4-carbon-high\tGemini 4 Carbon (High)',
+    'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)', 'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)', 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+    'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)', 'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)', 'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+  ].join('\n'));
+  const claudeSpent = parseUsage([
+    'Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T13:29:10Z',
+    'Claude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-13T13:33:51Z',
+  ].join('\n'));
+  for (const tier of Object.keys(TIERS)) {
+    const choice = chooseModel({ tier, models: listed, limits: claudeSpent });
+    assert.match(choice?.slug ?? 'none', /^gemini-4-/, `${tier} falls back to Gemini when the Claude pool is spent`);
+  }
+});
+
 test('every tier names known slugs', () => {
   assert.deepEqual(Object.keys(TIERS), ['light', 'standard', 'heavy']);
 });

@@ -1431,6 +1431,28 @@ test('a resumed approval opens its conversation from the sidebar when another on
   assert.ok(order.indexOf('open-row') >= 0 && order.indexOf('open-row') < order.indexOf('answer'));
 });
 
+test('on a sidebar with no status groups (2.38), the evidence that frees a kept app lock also removes that run\'s record', async () => {
+  const runs = (context) => join(context.stateDir, 'desktop-runs');
+  const records = (context, kept) => {
+    mkdirSync(runs(context), { recursive: true });
+    for (let n = 0; n < 4; n += 1) writeFileSync(join(runs(context), `kept${n}.json`), JSON.stringify({ pid: 999999, marker: `kept${n}`, project: 'ws', title: 'Gone Task - ws - Antigravity', app: true }));
+    writeFileSync(join(runs(context), `${NONCE}.json`), JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true, ...kept }));
+  };
+  // The record of the run that kept the lock goes, so a fifth place is free.
+  const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
+  appLock(context, Date.now() + 60 * 60_000);
+  records(context, {});
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.deepEqual(readdirSync(runs(context)).sort(), ['kept0.json', 'kept1.json', 'kept2.json', 'kept3.json']);
+  // A record with the same marker but another pid is not that run's.
+  const other = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
+  appLock(other, Date.now() + 60 * 60_000);
+  records(other, { pid: 999998 });
+  assert.equal((await run(other)).envelope.evidence.blocked_reason, 'too_many_runs');
+  assert.equal(readdirSync(runs(other)).length, 5);
+});
+
 test('a sidebar with no status groups keeps the run on screen with the app lock held', async () => {
   const context = settled({ runningPolls: 3, sidebarUngrouped: true });
   const { envelope } = await run(context);
@@ -1726,6 +1748,15 @@ test('an error the app shows in place of the reply ends the turn: a quota error 
   assert.match(second.warnings.join(' '), /answered the turn with an error: Something went wrong/);
 });
 
+test('a finished reply with no text on screen (an image) but its own response actions ends the turn: Copy is pressed and the run succeeds', async () => {
+  const context = setup({ runningPolls: 1, imageReply: true, reply: '![diagram](diagram.png)' });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.ok(names(context).includes('copy-reply'), 'Copy was pressed');
+  assert.equal(envelope.response, '![diagram](diagram.png)');
+  assertCleanedUp(context);
+});
+
 // Guards from the controls research (2026-11-28).
 test('the app quota banner blocks model_quota before anything is pasted', async () => {
   const context = setup({ runningPolls: 1, quotaBanner: { text: 'Baseline model quota reached', refresh: '11/29/2026, 1:56:58 AM' } });
@@ -1765,6 +1796,15 @@ test('a row behind See all is shown before it counts as missing', async () => {
   assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
   assert.ok(names(context).includes('see-all'));
   assert.ok(context.fake().seeAllLocked.every(Boolean), 'See all only while the run holds the app');
+});
+
+test('a sidebar that turns title-only after See all is no miss: the on-screen reply decides', async () => {
+  const context = settled({ runningPolls: 6, reply: 'READY', sidebarMore: 165, ungroupedAfterSeeAll: true });
+  const { envelope } = await run(context);
+  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
+  assert.equal(envelope.response, 'READY');
+  assert.ok(names(context).includes('see-all'));
+  assert.doesNotMatch(envelope.warnings.join(' | '), /did not list the run's conversation/);
 });
 
 test('a row that hides behind See all while the app is free is looked for only once the run holds the app again', async () => {
