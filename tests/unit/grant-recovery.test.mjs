@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,9 +98,12 @@ test('survives a missing state directory, an unrelated file, and a corrupt journ
     assert.deepEqual(recoverAbandonedGrants(join(state, 'absent'), dead), []);
 
     writeFileSync(join(state, 'sessions.json'), '{}');
-    writeFileSync(join(state, 'pending-grant-999999.json'), '{not json');
-    assert.deepEqual(recoverAbandonedGrants(state, dead), [], 'an unusable journal is discarded quietly');
-    assert.deepEqual(readdirSync(state), ['sessions.json'], 'unrelated state is untouched');
+    writeFileSync(join(state, 'pending-grant-999998.json'), '{not json');
+    writeFileSync(join(state, 'pending-grant-999999.json'), JSON.stringify({ previous: '{}' }));
+    const warnings = recoverAbandonedGrants(state, dead);
+    assert.equal(warnings.length, 2, 'an unusable journal is reported');
+    for (const warning of warnings) assert.match(warning, /not a readable grant journal/);
+    assert.deepEqual(readdirSync(state).sort(), ['pending-grant-999998.json', 'pending-grant-999999.json', 'sessions.json'], 'and kept for inspection; unrelated state is untouched');
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
@@ -256,6 +260,35 @@ test('refuses a state directory that others can write to', { skip: !posix }, () 
     mkdirSync(state);
     chmodSync(state, 0o777);
     assert.throws(() => checkStateDirectory(state), /group or others can write/);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('refuses a state directory whose access control list lets another account add to it', { skip: process.platform !== 'darwin' }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const state = join(parent, 'state');
+    mkdirSync(state, { mode: 0o700 });
+    execFileSync('/bin/chmod', ['+a', 'everyone allow add_file', state]);
+    assert.throws(() => checkStateDirectory(state), /access control list/);
+
+    execFileSync('/bin/chmod', ['-a', 'everyone allow add_file', state]);
+    execFileSync('/bin/chmod', ['+a', 'everyone deny delete', state]);
+    assert.equal(checkStateDirectory(state), realpathSync(state), 'a deny entry, as macOS puts on home folders, is fine');
+  } finally {
+    execFileSync('/bin/chmod', ['-N', join(parent, 'state')]);
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('says to start a fresh state directory rather than chmod the exposed one', { skip: !posix }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const state = join(parent, 'state');
+    mkdirSync(state);
+    chmodSync(state, 0o775);
+    assert.throws(() => checkStateDirectory(state), (error) => /Move it aside/.test(error.message) && !/chmod/.test(error.message));
   } finally {
     rmSync(parent, { recursive: true, force: true });
   }

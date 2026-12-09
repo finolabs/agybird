@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -431,21 +431,59 @@ test('refuses to run with a state directory that others can write to', { skip: t
   assert.deepEqual(readdirSync(stateDir), [], 'nothing is read from or written to it');
 });
 
-test('removes a once-grant that a killed run left behind, on the next run', async () => {
+test('refuses a one-time grant on a project file that recovery could not take back', { skip: process.platform === 'win32' }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'agybird-linked-project-'));
+  const projects = mkdtempSync(join(tmpdir(), 'agybird-linked-projects-'));
+  const state = mkdtempSync(join(tmpdir(), 'agybird-linked-state-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'agybird-linked-target-'));
+  await runRunner({ cwd, projectsDir: projects, stateDir: state });
+  const projectPath = join(projects, readdirSync(projects)[0]);
+  const target = join(elsewhere, 'project.json');
+  copyFileSync(projectPath, target);
+  rmSync(projectPath);
+  symlinkSync(target, projectPath);
+  const before = readFileSync(target, 'utf8');
+
+  const result = await runRunner({
+    cwd, projectsDir: projects, stateDir: state,
+    extraArgs: ['--grant', 'command(git status)', '--grant-scope', 'once'],
+  });
+  const envelope = parseSingleEnvelope(result.stdout);
+
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /cannot apply a one-time allow-rule/);
+  assert.equal(readFileSync(target, 'utf8'), before, 'no grant was applied through the link');
+});
+
+test('reports a journal it left alone even when the run then fails', async () => {
+  const state = mkdtempSync(join(tmpdir(), 'agybird-fatal-state-'));
+  writeFileSync(join(state, 'pending-grant-999999.json'), JSON.stringify({ path: join(tmpdir(), 'elsewhere.json'), previous: '{}' }));
+
+  const result = await runRunner({ stateDir: state, extraArgs: ['--grant', 'command(git status)', '--grant-scope', 'once'] });
+  const envelope = parseSingleEnvelope(result.stdout);
+
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /needs a session to resume/);
+  assert.match(envelope.warnings.join('\n'), /Left .*pending-grant-999999\.json alone/);
+});
+
+async function killedOnceGrantIsRecovered({ relativeProjects }) {
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-killed-'));
   const projects = mkdtempSync(join(tmpdir(), 'agybird-killed-projects-'));
+  // A relative AGYBIRD_PROJECTS_DIR is read from the directory the runner starts in.
+  const launchDirectory = relativeProjects ? dirname(projects) : projectRoot;
   const state = mkdtempSync(join(tmpdir(), 'agybird-killed-state-'));
   const childEnv = {
     ...process.env,
     PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ''}`,
-    AGYBIRD_PROJECTS_DIR: projects,
+    AGYBIRD_PROJECTS_DIR: relativeProjects ? basename(projects) : projects,
     AGYBIRD_STATE_DIR: state,
   };
   const baseArgs = [runnerPath, '--category', 'general', '--cwd', cwd, '--mode', 'read'];
 
   // A recorded session, because a grant only applies to a run being resumed.
   await new Promise((resolve, reject) => {
-    const first = spawn(process.execPath, [...baseArgs, '--timeout', '5s'], { cwd: projectRoot, env: childEnv, stdio: ['pipe', 'ignore', 'ignore'] });
+    const first = spawn(process.execPath, [...baseArgs, '--timeout', '5s'], { cwd: launchDirectory, env: childEnv, stdio: ['pipe', 'ignore', 'ignore'] });
     first.on('error', reject);
     first.on('close', resolve);
     first.stdin.end('CASE_SUCCESS');
@@ -453,7 +491,7 @@ test('removes a once-grant that a killed run left behind, on the next run', asyn
 
   const projectPath = join(projects, readdirSync(projects)[0]);
   const grantArgs = [...baseArgs, '--timeout', '30s', '--grant', 'command(git status)', '--grant-scope', 'once'];
-  const killed = spawn(process.execPath, grantArgs, { cwd: projectRoot, env: childEnv, stdio: ['pipe', 'ignore', 'ignore'] });
+  const killed = spawn(process.execPath, grantArgs, { cwd: launchDirectory, env: childEnv, stdio: ['pipe', 'ignore', 'ignore'] });
   killed.stdin.end('CASE_DELAY');
 
   // Wait until the grant is actually on disk, then kill without warning.
@@ -479,8 +517,15 @@ test('removes a once-grant that a killed run left behind, on the next run', asyn
     'SIGKILL cannot run cleanup, so the rule is still on disk',
   );
 
-  const recovery = await runRunner({ cwd, prompt: 'CASE_SUCCESS', projectsDir: projects, stateDir: state });
-  const envelope = parseSingleEnvelope(recovery.stdout);
+  const recoveryOutput = await new Promise((resolve, reject) => {
+    const recovery = spawn(process.execPath, [...baseArgs, '--timeout', '5s'], { cwd: launchDirectory, env: childEnv, stdio: ['pipe', 'pipe', 'ignore'] });
+    let stdout = '';
+    recovery.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    recovery.on('error', reject);
+    recovery.on('close', () => resolve(stdout));
+    recovery.stdin.end('CASE_SUCCESS');
+  });
+  const envelope = parseSingleEnvelope(recoveryOutput);
 
   assert.doesNotMatch(
     readFileSync(projectPath, 'utf8'),
@@ -488,7 +533,11 @@ test('removes a once-grant that a killed run left behind, on the next run', asyn
     'the next run removes the abandoned rule',
   );
   assert.match(envelope.warnings.join('\n'), /one-time allow-rule/i, 'and says so');
-});
+}
+
+test('removes a once-grant that a killed run left behind, on the next run', () => killedOnceGrantIsRecovered({ relativeProjects: false }));
+
+test('removes a killed run\'s once-grant when the projects directory was given as a relative path', () => killedOnceGrantIsRecovered({ relativeProjects: true }));
 
 // The whole point of these is the entry path, not the category logic: reached
 // through a symlink the runner used to exit 0 with no output at all, so each
