@@ -17,6 +17,7 @@ All notable changes to Agybird are documented in this file.
 - `task --approve` on a conversation `agy` no longer has says to run the task again with `--fresh` and without `--approve`, and, after `--grant-scope remember`, that the approved rule stays in the Antigravity project; before, it named `--conversation`, which the user never passed.
 - `setup --cwd <folder>` run from another folder names that folder in its `setup --transport desktop --here` hint, so the hint changes the workspace it reports on.
 - Session, grant and job records are written through an unguessable temporary file created exclusively, so a file or link planted beside a record is never written through.
+- Grant recovery trusts its state directory only once it has checked it: the CLI runner refuses a state directory (`~/.agybird` or `AGYBIRD_STATE_DIR`) that belongs to another user, that its group or others can write to, or that sits in a folder another user can write to and that is not sticky, and then uses its resolved real path for the whole run. A refused run ends `error` and names the directory; a group-writable one, as `mkdir` makes under a umask of 002 on Linux, is refused rather than tightened (`chmod go-w` it), and a missing one is now created private. A journal entry left by a killed run is restored only into a `.json` project file directly in the projects directory, which must not be a link; any other entry is reported and left in place, where before recovery wrote any file the journal named.
 
 ## 0.4.9 - 2026-11-30
 
