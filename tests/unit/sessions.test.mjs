@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 
 import {
+  checkStateDirectory,
   parseArgs,
   readSession,
   resolveSession,
@@ -166,5 +167,44 @@ test('leaves no temporary file behind after recording a session', () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
     rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('a session write never follows a file planted at a predictable temporary name', () => {
+  const directory = temporaryDirectory();
+  const workspace = temporaryDirectory();
+  const victim = join(temporaryDirectory(), 'victim.txt');
+  writeFileSync(victim, 'untouched\n');
+  try {
+    const path = writeSession(workspace, 'conv-1', directory);
+    symlinkSync(victim, `${path}.${process.pid}.tmp`);
+    writeSession(workspace, 'conv-2', directory);
+    assert.equal(readFileSync(victim, 'utf8'), 'untouched\n');
+    assert.equal(readSession(workspace, directory), 'conv-2');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('the state directory must be the user\'s own and not writable by others', { skip: typeof process.getuid !== 'function' }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const own = join(parent, 'own');
+    mkdirSync(own, { mode: 0o700 });
+    assert.doesNotThrow(() => checkStateDirectory(own));
+    // A link the user made to a directory of their own is still that directory.
+    symlinkSync(own, join(parent, 'linked'));
+    assert.doesNotThrow(() => checkStateDirectory(join(parent, 'linked')));
+    // Not created yet: the runner creates it itself.
+    assert.doesNotThrow(() => checkStateDirectory(join(parent, 'missing')));
+    const open = join(parent, 'open');
+    mkdirSync(open);
+    chmodSync(open, 0o777);
+    assert.throws(() => checkStateDirectory(open), /writable by other users/);
+    symlinkSync(open, join(parent, 'to-open'));
+    assert.throws(() => checkStateDirectory(join(parent, 'to-open')), /writable by other users/);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
   }
 });
