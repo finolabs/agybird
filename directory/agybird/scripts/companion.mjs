@@ -278,10 +278,9 @@ async function executeJob(directory, job, env) {
       },
     });
     let { envelope } = await runOnce(request);
-    // The runner's retry hint names its own flag; the user retries through
-    // the same companion command as the job's (request.freshRetry).
-    if (request.freshRetry && Array.isArray(envelope?.warnings)) {
-      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => (warning.includes('no longer exists in agy; rerun with --new-session') ? warning.replace('rerun with --new-session', `rerun with ${request.freshRetry}`) : warning)) };
+    // The runner's retry hint names its own flag; the companion's is --fresh.
+    if (Array.isArray(envelope?.warnings)) {
+      envelope = { ...envelope, warnings: envelope.warnings.map((warning) => warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh')) };
     }
     writeFileSync(resultPath(directory, job.id), `${JSON.stringify(envelope)}\n`, { mode: 0o600 });
     const rendered = renderOutcome(job, envelope);
@@ -570,11 +569,7 @@ async function commandTask(argv, env) {
   if (approval.conversation) runnerArgs.push('--conversation', approval.conversation);
   for (const rule of approval.rules) runnerArgs.push('--grant', rule);
   if (options.grantScope) runnerArgs.push('--grant-scope', options.grantScope);
-  // The retry named in a missing-conversation warning repeats this command,
-  // from the options it already took. An approval names its conversation,
-  // which has no fresh retry, so it gets none.
-  let freshRetry = approval.conversation ? undefined : 'task --fresh';
-  const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text, freshRetry };
+  const request = { category, mode: approval.mode ?? (options.write ? 'write' : 'read'), timeout: options.timeout ?? '10m', runnerArgs, prompt: text };
   finishTask(options, await launch({ cwd, kind: 'task', title: text.slice(0, 80), request, background: options.background, env, model }));
 }
 

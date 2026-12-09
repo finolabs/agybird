@@ -81,7 +81,7 @@ A conversation is bound to its project when it is created, so the runner resolve
 
 The runner also keeps the workspace's conversation id under `~/.agybird/sessions/`, one file per workspace, so a follow-up run resumes instead of starting over. Deleting a record only forces the next run to begin a new conversation; it destroys nothing in Antigravity.
 
-If the conversation recorded for a workspace no longer exists in `agy` (deleted, or removed by `agy conversations clean`), the run ends `error` and says so, and the record is left as it is. Rerun with `--new-session` to start a new conversation; that run records the new one. Through the companion the warning names the same command: `task --fresh`.
+If the conversation recorded for a workspace no longer exists in `agy` (deleted, or removed by `agy conversations clean`), the run ends `error` and says so, and the record is left as it is. Rerun with `--new-session` to start a new conversation; that run records the new one. Through the companion the warning says to rerun the same command with `--fresh`.
 
 While a grant is applied the runner holds a lock for that workspace, because a grant is visible to every conversation under the same Antigravity project. A run that would use a different conversation is refused until the grant is released, and reports which of the two it was. A run resuming the same conversation proceeds, since the grant was approved for it.
 
