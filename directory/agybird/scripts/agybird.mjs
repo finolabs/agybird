@@ -348,10 +348,28 @@ function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, co
 
 // Through a temporary file and a rename, so an interrupted write can never leave
 // a half-written file behind — which is what makes one unreadable in the first place.
+// The temporary name is unguessable and created exclusively, so a file or link
+// planted beside the record is never written through.
 function writeJsonAtomically(path, value) {
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(value, null, 1));
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, JSON.stringify(value, null, 1), { mode: 0o600, flag: 'wx' });
   renameSync(temporary, path);
+}
+
+// The runner reads and writes its state only in a directory the user owns and
+// no other user can write to. A link the user made to such a directory is fine.
+export function checkStateDirectory(directory) {
+  if (typeof process.getuid !== 'function') return;
+  let stats;
+  try {
+    stats = statSync(directory);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  if (!stats.isDirectory()) throw new Error(`The Agybird state path ${directory} is not a directory.`);
+  if (stats.uid !== process.getuid()) throw new Error(`The Agybird state directory ${directory} belongs to another user; use a directory of your own.`);
+  if ((stats.mode & 0o002) !== 0) throw new Error(`The Agybird state directory ${directory} is writable by other users; run chmod o-w on it.`);
 }
 
 const PENDING_GRANT_PREFIX = 'pending-grant-';
@@ -428,7 +446,7 @@ const LINK_UNSUPPORTED = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'E
 
 function publishExclusive(path, content) {
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, content);
+  writeFileSync(temporary, content, { flag: 'wx' });
   try {
     linkSync(temporary, path);
     return true;
@@ -883,6 +901,10 @@ export function createStreamParser() {
     try {
       event = JSON.parse(line);
     } catch {
+      event = undefined;
+    }
+    // Every stream event is a JSON object; null, a scalar or an array is not one.
+    if (event === null || typeof event !== 'object' || Array.isArray(event)) {
       state.warnings.push(`Malformed stream event at line ${lineNumber}`);
       state.sawMalformedEvent = true;
       return;
@@ -1560,6 +1582,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     options.project = project.id;
 
     const stateDirectory = env.AGYBIRD_STATE_DIR || STATE_DIRECTORY;
+    checkStateDirectory(stateDirectory);
     // Before anything else, undo any one-time grant an earlier run was killed
     // before it could remove. The user is told, rather than it being fixed invisibly.
     const recovered = recoverAbandonedGrants(stateDirectory);

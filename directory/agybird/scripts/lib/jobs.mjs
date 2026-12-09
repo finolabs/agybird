@@ -3,7 +3,7 @@
 // the process that starts a job, the detached worker, and later status calls.
 
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -90,8 +90,9 @@ export function logPath(directory, id) {
 export function writeJob(directory, job) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = recordPath(directory, job.id);
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600 });
+  // Unguessable and created exclusively, so nothing planted beside it is written through.
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
   renameSync(temporary, path);
   return job;
 }
