@@ -96,7 +96,7 @@ test('jobs list newest first and skip unreadable records', () => {
   assert.deepEqual(jobs.map((job) => job.createdAt), ['2026-11-11T02:00:00.000Z', '2026-11-11T01:00:00.000Z']);
 });
 
-test('a job write never follows a file planted at a predictable temporary name', () => {
+test('a job write never follows a file planted at a predictable temporary name', { skip: process.platform === 'win32' && 'symlinks need privileges on Windows' }, () => {
   const directory = store();
   const victim = join(store(), 'victim.txt');
   writeFileSync(victim, 'untouched\n');
