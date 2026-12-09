@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   accessSync,
@@ -19,7 +19,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -294,9 +294,28 @@ const STATE_DIRECTORY = join(homedir(), '.agybird');
 // run then uses for everything: no link is followed again, and every folder on
 // that path is one only the user or root can change, so it cannot be swapped
 // between this check and its use. A directory the group can write to is refused
-// rather than tightened: a journal may already have been planted in it. A
-// missing one is created private, so a umask of 002 does not cause that.
+// rather than tightened: a journal may already have been planted in it, so the
+// way out is a fresh directory, not chmod. A missing one is created private, so
+// a umask of 002 does not cause that. On macOS an access control list can let
+// another account write whatever the mode says, so any entry that allows a
+// change is refused too (Linux reflects its ACLs in the group mode bits).
 // Windows has no POSIX owner or mode to check.
+const ACL_CHANGES = new Set(['write', 'append', 'add_file', 'add_subdirectory', 'delete', 'delete_child', 'writesecurity', 'chown']);
+
+function macAclAllowsChanges(paths) {
+  const listed = spawnSync('/bin/ls', ['-lde', '--', ...paths], { encoding: 'utf8', timeout: 5_000 });
+  if (listed.status !== 0 || listed.error) throw new Error('could not read its access control lists');
+  const self = `user:${userInfo().username}`;
+  return listed.stdout.split('\n').some((line) => {
+    const entry = /^\s*\d+: (\S+) allow (\S+)/.exec(line);
+    return Boolean(entry && entry[1] !== self && entry[2].split(',').some((right) => ACL_CHANGES.has(right)));
+  });
+}
+
+function refuseState(real, reason) {
+  return new Error(`Refusing the state directory ${real}: ${reason}. Move it aside, inspect any pending-grant-*.json in it before reusing anything, and run again: a new private one is created`);
+}
+
 export function checkStateDirectory(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const real = (realpathSync.native ?? realpathSync)(directory);
@@ -304,18 +323,29 @@ export function checkStateDirectory(directory) {
   const uid = process.getuid();
   const own = lstatSync(real);
   if (!own.isDirectory() || own.uid !== uid) {
-    throw new Error(`Refusing the state directory ${real}: it is not a directory owned by the current user`);
+    throw refuseState(real, 'it is not a directory owned by the current user');
   }
   if (own.mode & 0o022) {
-    throw new Error(`Refusing the state directory ${real}: group or others can write to it; run chmod go-w ${JSON.stringify(real)} if that is not intended`);
+    throw refuseState(real, 'group or others can write to it');
   }
+  const folders = [real];
   for (let folder = dirname(real); ; folder = dirname(folder)) {
     const above = lstatSync(folder);
     const othersWrite = (above.mode & 0o022) !== 0 && (above.mode & 0o1000) === 0;
     if ((above.uid !== uid && above.uid !== 0) || othersWrite) {
-      throw new Error(`Refusing the state directory ${real}: it can be replaced by another user through ${folder}`);
+      throw refuseState(real, `it can be replaced by another user through ${folder}`);
     }
+    folders.push(folder);
     if (dirname(folder) === folder) break;
+  }
+  if (process.platform === 'darwin') {
+    let allows;
+    try {
+      allows = macAclAllowsChanges(folders);
+    } catch (error) {
+      throw refuseState(real, error.message);
+    }
+    if (allows) throw refuseState(real, 'an access control list on it or a folder above it lets another account change it');
   }
   return real;
 }
@@ -678,22 +708,24 @@ export function recoverAbandonedGrants(directory = STATE_DIRECTORY, isRunning = 
 
     const path = join(directory, entry);
     const record = readJsonOrNull(path);
-    if (typeof record?.path === 'string' && typeof record?.previous === 'string') {
-      const target = journaledProjectFile(record.path, projectsDirectory);
-      if (target === null) {
-        warnings.push(`Left ${path} alone: it names ${record.path}, which is not an Antigravity project file in ${resolve(projectsDirectory)}`);
-        continue;
-      }
-      try {
-        if (target.problem) throw new Error(target.problem);
-        revertGrants({ path: target.path, previous: record.previous });
-        warnings.push(
-          `Removed a one-time allow-rule that an interrupted run left in ${basename(record.path)}`,
-        );
-      } catch (error) {
-        warnings.push(`Could not remove a one-time allow-rule left in ${basename(record.path)}: ${error.message}`);
-        continue;
-      }
+    if (typeof record?.path !== 'string' || typeof record?.previous !== 'string') {
+      warnings.push(`Left ${path} alone: it is not a readable grant journal`);
+      continue;
+    }
+    const target = journaledProjectFile(record.path, projectsDirectory);
+    if (target === null) {
+      warnings.push(`Left ${path} alone: it names ${record.path}, which is not an Antigravity project file in ${resolve(projectsDirectory)}`);
+      continue;
+    }
+    try {
+      if (target.problem) throw new Error(target.problem);
+      revertGrants({ path: target.path, previous: record.previous });
+      warnings.push(
+        `Removed a one-time allow-rule that an interrupted run left in ${basename(record.path)}`,
+      );
+    } catch (error) {
+      warnings.push(`Could not remove a one-time allow-rule left in ${basename(record.path)}: ${error.message}`);
+      continue;
     }
     rmSync(path, { force: true });
   }
@@ -1603,6 +1635,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let lockPath = null;
   let runRecord = null;
   let onSignal = null;
+  let recovered = [];
 
   const releaseGrant = () => {
     // A one-time grant must leave no trace, including when the run failed.
@@ -1620,13 +1653,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     options = validateRequest(parseArgs(argv));
     const userPrompt = await readPrompt();
     const delegatedPrompt = buildDelegationPrompt(options, userPrompt);
-    const project = ensureProject(options.cwd, env.AGYBIRD_PROJECTS_DIR || PROJECTS_DIRECTORY);
+    const projectsDirectory = resolve(env.AGYBIRD_PROJECTS_DIR || PROJECTS_DIRECTORY);
+    const project = ensureProject(options.cwd, projectsDirectory);
     options.project = project.id;
 
     const stateDirectory = checkStateDirectory(env.AGYBIRD_STATE_DIR || STATE_DIRECTORY);
     // Before anything else, undo any one-time grant an earlier run was killed
     // before it could remove. The user is told, rather than it being fixed invisibly.
-    const recovered = recoverAbandonedGrants(stateDirectory, processIsRunning, env.AGYBIRD_PROJECTS_DIR || PROJECTS_DIRECTORY);
+    recovered = recoverAbandonedGrants(stateDirectory, processIsRunning, projectsDirectory);
 
     const fromRecord = options.conversation === undefined;
     const resumed = resolveSession(options, stateDirectory);
@@ -1661,6 +1695,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       // Intent first: the journal has to exist before the grant does, or a kill
       // in between leaves a rule on disk that nothing knows how to undo.
       if (options.grantScope === 'once') {
+        // Never apply a one-time grant that recovery would refuse to take back.
+        const target = journaledProjectFile(project.path, projectsDirectory);
+        if (target === null || target.problem) {
+          throw new Error(`cannot apply a one-time allow-rule to ${project.path}: it is not a regular project file in ${projectsDirectory}`);
+        }
         journalPath = journalGrant({ path: project.path, previous: readFileSync(project.path, 'utf8') }, stateDirectory);
       }
       grantState = applyGrants(project.path, options.grants);
@@ -1727,7 +1766,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     }
     process.exitCode = outcome.status === 'error' ? 1 : 0;
   } catch (error) {
-    process.stdout.write(`${JSON.stringify(fatalEnvelope(options?.category, error))}\n`);
+    const fatal = fatalEnvelope(options?.category, error);
+    fatal.warnings = [...recovered, ...fatal.warnings];
+    process.stdout.write(`${JSON.stringify(fatal)}\n`);
     process.stderr.write(`agybird: ${error.message}\n`);
     process.exitCode = 1;
   } finally {
