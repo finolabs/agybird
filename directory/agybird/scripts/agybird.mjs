@@ -302,14 +302,23 @@ const STATE_DIRECTORY = join(homedir(), '.agybird');
 // Windows has no POSIX owner or mode to check.
 const ACL_CHANGES = new Set(['write', 'append', 'add_file', 'add_subdirectory', 'delete', 'delete_child', 'writesecurity', 'chown']);
 
+// `ls -le` prints each entry as `N: <principal> [inherited] allow|deny <rights>`;
+// a principal may contain spaces. An entry line in any other shape counts as
+// allowing a change, so an output the check cannot read is refused.
+export function aclAllowsChanges(listing, self) {
+  return listing.split('\n').some((line) => {
+    if (!/^\s*\d+: /.test(line)) return false;
+    const entry = /^\s*\d+: (.+?)(?: inherited)? (allow|deny) ([a-z_,]+)$/.exec(line);
+    if (!entry) return true;
+    return entry[2] === 'allow' && entry[1] !== self
+      && entry[3].split(',').some((right) => ACL_CHANGES.has(right));
+  });
+}
+
 function macAclAllowsChanges(paths) {
   const listed = spawnSync('/bin/ls', ['-lde', '--', ...paths], { encoding: 'utf8', timeout: 5_000 });
   if (listed.status !== 0 || listed.error) throw new Error('could not read its access control lists');
-  const self = `user:${userInfo().username}`;
-  return listed.stdout.split('\n').some((line) => {
-    const entry = /^\s*\d+: (\S+) allow (\S+)/.exec(line);
-    return Boolean(entry && entry[1] !== self && entry[2].split(',').some((right) => ACL_CHANGES.has(right)));
-  });
+  return aclAllowsChanges(listed.stdout, `user:${userInfo().username}`);
 }
 
 function refuseState(real, reason) {
