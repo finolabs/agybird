@@ -477,6 +477,11 @@ function quotaCache(env) {
   return join(jobsRoot(env), 'quota.json');
 }
 
+// A path as one POSIX shell word, so a printed command can be pasted as it is.
+function shellWord(value) {
+  return /^[\w./-]+$/.test(value) ? value : `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
 function localTime(iso) {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? String(iso ?? '') : date.toLocaleString();
@@ -1076,7 +1081,7 @@ async function commandSetup(argv, env) {
     // agybird:desktop-start
     `Transport: ${report.transport} (${report.transportSource})`,
     `Archive finished desktop conversations: ${report.archiveFinished ? 'on' : 'off'}`,
-    ...(report.desktop?.running && report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ' --here' : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
+    ...(report.desktop?.running && report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? ''} is open; setup --transport desktop${report.transportSource === 'workspace' ? ` --here${options.cwd ? ` --cwd ${shellWord(report.workspace)}` : ''}` : ''} runs tasks in it (macOS, Accessibility needed)`] : []),
     ...(report.desktop?.running && !report.desktop.supported ? [`Desktop: Antigravity ${report.desktop.version ?? '(unknown version)'} is open; the desktop transport does not support this version`] : []),
     // agybird:desktop-end
     ...report.limits.map((limit) => `Quota: ${limit.label} (${limit.window}) ${limit.remaining}%, resets ${localTime(limit.resetAt)}`),
