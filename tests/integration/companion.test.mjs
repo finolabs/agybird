@@ -31,17 +31,17 @@ test('a task on a gone recorded conversation tells the user to rerun with --fres
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-c-ws-'));
   writeSession(cwd, 'conversation-q', env.AGYBIRD_STATE_DIR);
   const run = await runCompanion(['task', 'CASE_GONE_CONVERSATION please inspect'], { env, cwd });
-  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with task --fresh to start a new one/);
-  assert.doesNotMatch(run.stdout, /--new-session|--via/);
+  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun the same command with --fresh to start a new one/);
+  assert.doesNotMatch(run.stdout, /--new-session/);
 });
 
-test('an image on a gone recorded conversation tells the user to rerun with image --fresh', async () => {
+test('an image on a gone recorded conversation tells the user to rerun with --fresh', async () => {
   const env = companionEnv();
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-c-ws-'));
   writeSession(cwd, 'conversation-q', env.AGYBIRD_STATE_DIR);
   const run = await runCompanion(['image', 'CASE_GONE_CONVERSATION a small blue bird'], { env, cwd });
-  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun with image --fresh to start a new one/);
-  assert.doesNotMatch(run.stdout, /--new-session|task --fresh/);
+  assert.match(run.stdout, /conversation-q\) no longer exists in agy; rerun the same command with --fresh to start a new one/);
+  assert.doesNotMatch(run.stdout, /--new-session/);
 });
 
 test('image --fresh starts a new conversation through the runner', async () => {

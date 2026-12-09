@@ -49,7 +49,7 @@ const REFERENCE_EDITS = {
   'references/general.md': [['neither repository engineering nor image creation', 'not repository engineering']],
   'references/security.md': [[', redacts raw provider diagnostics, and verifies image artifacts before reporting success.', ', and redacts raw provider diagnostics.']],
   'references/models.md': [[' Image work is the exception: the `image-generator` subagent picks its own model, so do not pass `--model` to choose one.', '']],
-  'references/troubleshooting.md': [[', or `image --fresh` for an image.', '.'], [' For images, look for the `image-generator` entry in `subagents[]` (or a `generate_image` call on older `agy`) and verify the artifact inside the working directory or the matching `brain/<conversation_id>` directory of the run or its image subagent.', '']],
+  'references/troubleshooting.md': [[' For images, look for the `image-generator` entry in `subagents[]` (or a `generate_image` call on older `agy`) and verify the artifact inside the working directory or the matching `brain/<conversation_id>` directory of the run or its image subagent.', '']],
 };
 // A region is marked by whole lines, `// agybird:<kind>-start` in code or
 // `<!-- agybird:<kind>-start -->` in Markdown, and its matching end. Regions of
