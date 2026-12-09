@@ -7,7 +7,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -95,20 +95,10 @@ function rowTitle(windowTitle, project) {
   return windowTitle.endsWith(suffix) ? windowTitle.slice(0, -suffix.length) : windowTitle;
 }
 
-// Run records: one file per run between its start and its result: { pid,
-// marker, project, title, expiresAt, app }. `app` is set from Send on: the app
-// may run the task whatever becomes of the run. Written whole (a temporary file
-// renamed into place), so no reader sees a part. Each runner invocation names
-// its own file (its marker, pid and random hex), so a resumed run, which
-// reuses its conversation's marker, never writes where an ended run's record
-// is being retired. Records are found by content; a takeover retires only a
-// file named for the ended run's own invocation. An earlier version's
-// `<marker>.json` is read the same way and retired only by the sweep in run()
-// under the app lock, as a resumed older runner may rewrite it at that path.
-export function runRecordPath(runsDir, marker, pid = process.pid) {
-  return join(runsDir, `${marker}-${pid}-${randomBytes(4).toString('hex')}.json`);
-}
-
+// Run records: one file per run between its start and its result, named by
+// its marker: { pid, marker, project, title, expiresAt, app }. `app` is set
+// from Send on: the app may run the task whatever becomes of the run. Written
+// whole (a temporary file renamed into place), so no reader sees a part.
 function writeRecord(path, value) {
   const temporary = `${path}.${process.pid}.tmp`;
   rmSync(temporary, { force: true });
@@ -116,24 +106,7 @@ function writeRecord(path, value) {
   renameSync(temporary, path);
 }
 
-// A record file's content, or null. Only regular files are read: a link is
-// not followed and a FIFO or device is not opened for reading.
-function readRecordFile(path) {
-  let fd = null;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) return null;
-    const record = JSON.parse(readFileSync(fd, 'utf8'));
-    return record && typeof record === 'object' ? record : null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-// Every readable record; another file there (a temporary one, .DS_Store, a
-// link, a FIFO) is not one.
+// Every readable record; another file there (a temporary one, .DS_Store) is not one.
 function readRecords(directory) {
   let entries = [];
   try {
@@ -143,8 +116,12 @@ function readRecords(directory) {
   }
   return entries.flatMap((entry) => {
     const path = join(directory, entry);
-    const record = readRecordFile(path);
-    return record ? [{ path, record }] : [];
+    try {
+      const record = JSON.parse(readFileSync(path, 'utf8'));
+      return record && typeof record === 'object' ? [{ path, record }] : [];
+    } catch {
+      return [];
+    }
   });
 }
 
@@ -228,57 +205,15 @@ function takeGuard(guard) {
   }
 }
 
-const endedRecord = (record, ended) => record.app === true && record.pid === ended.pid && record.marker === ended.marker && !recordAlive(record);
-
-// Whether a record's file is the one runRecordPath named for the ended run's
-// own invocation: `<marker>-<pid>-<8 hex>.json`, which only that dead process wrote.
-function invocationRecord(recordPath, ended) {
-  const prefix = `${ended.marker}-${ended.pid}-`;
-  const name = basename(recordPath);
-  return name.startsWith(prefix) && /^[0-9a-f]{8}\.json$/.test(name.slice(prefix.length));
-}
-
-// Removes the records of the run whose kept app lock `ended` shows done: those
-// named for that dead run's own invocation (runRecordPath) that hold its pid
-// and marker, of a run no longer alive. Such a file is that run's alone, so it
-// goes with no lock. Any other file, an older runner's `<marker>.json` among
-// them (a resumed older runner may rewrite it at that same path), is left to
-// the sweep in run() under the app lock. Records are read as readRecords reads them.
-// `hooks.retire` runs after a matching record was read, before it is removed (tests only).
-// Removal is best effort: a record that cannot be removed is added to
-// `unremoved`, for the caller to name for manual cleanup, and the takeover goes on.
-function retireEndedRecords(runsDir, ended, hooks = {}, unremoved = []) {
-  for (const { path: recordPath, record } of readRecords(runsDir)) {
-    if (!invocationRecord(recordPath, ended) || !endedRecord(record, ended)) continue;
-    hooks.retire?.(recordPath);
-    if (!removeRecord(recordPath) && !unremoved.includes(recordPath)) unremoved.push(recordPath);
-  }
-}
-
-// Removes a run record; false when the removal failed (the file stays).
-function removeRecord(recordPath) {
-  try {
-    rmSync(recordPath, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 // One desktop run acts on the app at a time: they share one app and one
 // clipboard, and each holds this lock only while it acts (its start, then its
 // result). The lock is linked into place whole, never seen empty. A free place
 // is taken by the link alone; a stale lock is removed only by the run holding
 // the takeover guard, after it reads the lock again under the guard. No run can
 // then remove a lock another run has just taken, so at most one run holds it.
-// `hooks.stale` runs once a run holds the guard over a stale lock, and
-// `hooks.retire` as retireEndedRecords says (tests only).
-// `ended` is an app lock the caller saw the app to be done with; taking it
-// over also removes that run's record from `runsDir`, before the guard is
-// taken, so the guarded section stays short (re-read, recheck, remove, link)
-// and reads no record. A legacy-named record of it is left to run()'s sweep.
-// `unremoved` collects the paths of that run's records that could not be removed.
-export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null, runsDir = null, unremoved = [] } = {}) {
+// `hooks.stale` runs once a run holds the guard over a stale lock (tests only).
+// `ended` is an app lock the caller saw the app to be done with.
+export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, ended = null } = {}) {
   mkdirSync(join(path, '..'), { recursive: true, mode: 0o700 });
   // `runs`: the holder is a run that acts in phases and gives the lock back
   // soon, so a run that finds it held waits for it instead of giving up.
@@ -304,11 +239,7 @@ export function acquireLock(path, expiresAt, { pid = process.pid, hooks = {}, en
     if (link()) return path;
     holder = readLock(path);
     if (holder === null) continue;
-    if (lockHeld(path, holder, ended)) break;
-    // The evidence that frees a kept app lock also shows its run's turn
-    // ended: its record goes first, so no stop after the takeover strands it.
-    if (runsDir && holder.app === true && sameLock(holder, ended)) retireEndedRecords(runsDir, ended, hooks, unremoved);
-    if (!takeGuard(guard)) break;
+    if (lockHeld(path, holder, ended) || !takeGuard(guard)) break;
     try {
       hooks.stale?.();
       const again = readLock(path);
@@ -950,13 +881,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       return holder.runs === true && Number.isInteger(holder.pid) && holder.pid > 0 && processIsRunning(holder.pid);
     };
     const startUntil = Date.now() + ATTACH_WAIT_MS;
-    // Records of ended runs whose removal failed: named for manual cleanup,
-    // and not counted as live runs below by this invocation only. Nothing
-    // remembers them, so a later run counts each again until it is removed.
-    const unremoved = [];
     for (;;) {
       try {
-        lockPath = acquireLock(lockFile, lockExpiresAt, { ended, runsDir, unremoved });
+        lockPath = acquireLock(lockFile, lockExpiresAt, { ended });
         break;
       } catch (error) {
         if (!(error instanceof Blocked) || Date.now() >= startUntil || !phased()) throw error;
@@ -970,25 +897,17 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     // kept lock, or the sidebar showing its conversation alone and Idle, says
     // its turn ended, or the user removes it.
     let kept = 0;
-    const retire = (path) => {
-      const at = unremoved.indexOf(path);
-      if (removeRecord(path)) {
-        if (at >= 0) unremoved.splice(at, 1);
-      } else if (at < 0) {
-        unremoved.push(path);
-      }
-    };
     for (const { path, record } of readRecords(runsDir)) {
       if (record.pid === process.pid || recordAlive(record)) continue;
       if (record.app !== true) {
-        retire(path);
+        rmSync(path, { force: true });
         continue;
       }
       // The evidence that freed the kept app lock shows this run's turn ended.
       // 2.38's sidebar can show an Idle group, but its rows name no project,
       // so the check below cannot match a row there.
       if (ended && record.pid === ended.pid && record.marker === ended.marker) {
-        retire(path);
+        rmSync(path, { force: true });
         continue;
       }
       if (typeof record.title === 'string' && typeof record.project === 'string' && record.title && record.project) {
@@ -999,14 +918,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
           if (error instanceof Cancelled) throw error;
         }
         if (side?.grouped === true && side.statuses.length === 1 && side.statuses[0] === 'Idle') {
-          retire(path);
+          rmSync(path, { force: true });
           continue;
         }
       }
       kept += 1;
     }
-    for (const path of unremoved) warnings.push(`The record of an ended desktop run could not be removed; remove ${path} by hand. This run left it out, but later runs count it as a running task until it is removed.`);
-    const others = readRecords(runsDir).filter(({ path, record }) => !unremoved.includes(path) && record.pid !== process.pid && (recordAlive(record) || record.app === true)).length;
+    const others = readRecords(runsDir).filter(({ record }) => record.pid !== process.pid && (recordAlive(record) || record.app === true)).length;
     if (others >= MAX_RUNS) {
       const why = kept > 0 ? ` ${kept} of them ended without stopping their task in the app; once the app shows no run in one, remove its file in ${runsDir}.` : '';
       throw new Blocked('too_many_runs', `${MAX_RUNS} desktop runs are already going; retry once one finishes.${why} Nothing was pasted or sent.`);
@@ -1017,7 +935,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (resolved.created) evidence.project_created = true;
     projectName = project;
     mkdirSync(runsDir, { recursive: true, mode: 0o700 });
-    runRecord = runRecordPath(runsDir, marker);
+    runRecord = join(runsDir, `${marker}.json`);
     writeOwnRecord(false);
     const before = workTree(options.cwd);
     // The reply already on screen when the turn starts; a resumed conversation has one.

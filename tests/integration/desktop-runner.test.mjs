@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
-import { acquireLock, runRecordPath } from '../../scripts/desktop.mjs';
+import { acquireLock } from '../../scripts/desktop.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RUNNER = join(ROOT, 'scripts', 'desktop.mjs');
@@ -794,184 +794,6 @@ test('three runs taking over one stale lock leave exactly one live holder', asyn
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, holders[0]);
 });
 
-test('taking over an abandoned app lock on its ended evidence retires that run\'s record in the same step', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
-  const path = join(directory, 'desktop.lock');
-  const runsDir = join(directory, 'desktop-runs');
-  mkdirSync(runsDir);
-  const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
-  writeFileSync(path, JSON.stringify(kept));
-  const record = (name, value) => writeFileSync(join(runsDir, `${name}.json`), JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, ...value }));
-  writeFileSync(runRecordPath(runsDir, kept.marker, kept.pid), JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker }));
-  record('other-pid', { pid: 999999998, marker: kept.marker });
-  record('alive', { pid: process.pid, marker: kept.marker });
-  // The run stops right after it took the lock: nothing after acquireLock runs.
-  acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir });
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
-  assert.deepEqual(readdirSync(runsDir).sort(), ['alive.json', 'other-pid.json']);
-
-  // Without the evidence the lock is not taken, and the record stays.
-  const held = join(mkdtempSync(join(tmpdir(), 'agybird-dr-lock-')), 'desktop.lock');
-  const heldRuns = join(held, '..', 'desktop-runs');
-  mkdirSync(heldRuns);
-  writeFileSync(held, JSON.stringify(kept));
-  writeFileSync(join(heldRuns, 'feedface.json'), JSON.stringify({ pid: kept.pid, marker: kept.marker, app: true }));
-  assert.throws(() => acquireLock(held, Date.now() + 60_000, { ended: { ...kept, marker: 'cafebabe' }, runsDir: heldRuns }), /earlier desktop run/);
-  assert.deepEqual(readdirSync(heldRuns), ['feedface.json']);
-});
-
-test('an ended run\'s record is retired before the takeover guard, without following links or reading FIFOs, and the guard keeps a second run out', { skip: process.platform === 'win32' }, () => {
-  const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
-  const path = join(directory, 'desktop.lock');
-  const runsDir = join(directory, 'desktop-runs');
-  mkdirSync(runsDir);
-  const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
-  writeFileSync(path, JSON.stringify(kept));
-  const matching = JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker });
-  // A legacy-named record (an older runner's) and this version's own name for the dead run.
-  writeFileSync(join(runsDir, 'feedface.json'), matching);
-  const invocation = runRecordPath(runsDir, kept.marker, kept.pid);
-  writeFileSync(invocation, matching);
-  // A link to a matching record elsewhere, and a FIFO no one writes to: a scan
-  // that follows the one or reads the other would act through it or stall.
-  const outside = join(directory, 'outside.json');
-  writeFileSync(outside, matching);
-  symlinkSync(outside, join(runsDir, 'linked.json'));
-  assert.equal(spawnSync('mkfifo', [join(runsDir, 'pipe.json')]).status, 0);
-  const others = [];
-  const stale = () => {
-    // Under the guard the dead invocation's own record is already gone: no
-    // record is read here. Takeover never touches the legacy-named one.
-    assert.equal(existsSync(invocation), false);
-    assert.equal(existsSync(join(runsDir, 'feedface.json')), true);
-    try {
-      acquireLock(path, Date.now() + 60_000, { pid: process.pid, ended: { ...kept }, runsDir });
-      others.push(process.pid);
-    } catch (error) {
-      if (error.reason !== 'locked') throw error;
-    }
-  };
-  acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { stale } });
-  assert.deepEqual(others, [], 'a second run took the lock while the first held the guard');
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
-  // The legacy-named record is left to the sweep under the app lock in run().
-  assert.deepEqual(readdirSync(runsDir).sort(), ['feedface.json', 'linked.json', 'pipe.json']);
-  assert.equal(readFileSync(join(runsDir, 'feedface.json'), 'utf8'), matching);
-  assert.equal(readFileSync(outside, 'utf8'), matching);
-  assert.equal(existsSync(`${path}.takeover`), false);
-});
-
-test('retiring an ended run\'s record never removes the record a resumed run with the same marker wrote meanwhile', () => {
-  for (const deadName of ['feedface.json', null]) {
-    const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
-    const path = join(directory, 'desktop.lock');
-    const runsDir = join(directory, 'desktop-runs');
-    mkdirSync(runsDir);
-    const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
-    writeFileSync(path, JSON.stringify(kept));
-    // An earlier version named a record by its marker alone; this one names each invocation's own.
-    const dead = deadName ? join(runsDir, deadName) : runRecordPath(runsDir, kept.marker, kept.pid);
-    writeFileSync(dead, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker }));
-    let resumed = null;
-    // Retirement has read the dead record; the resumed run writes its own before it goes on.
-    const retire = () => {
-      if (resumed) return;
-      resumed = runRecordPath(runsDir, kept.marker);
-      writeFileSync(resumed, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: process.pid, marker: kept.marker }));
-    };
-    acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { retire } });
-    // A legacy-named dead record is never retired by takeover: it stays, and
-    // with it nothing is retired here at all.
-    assert.equal(Boolean(resumed), !deadName, 'the retirement read the dead invocation\'s record');
-    if (!resumed) {
-      assert.deepEqual(readdirSync(runsDir), [basename(dead)]);
-      continue;
-    }
-    assert.notEqual(resumed, dead);
-    assert.deepEqual(readdirSync(runsDir), [basename(resumed)]);
-    assert.equal(JSON.parse(readFileSync(resumed, 'utf8')).pid, process.pid);
-  }
-});
-
-test('a record of the ended run that cannot be removed does not stop the takeover, and is reported', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
-  const path = join(directory, 'desktop.lock');
-  const runsDir = join(directory, 'desktop-runs');
-  mkdirSync(runsDir);
-  const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
-  writeFileSync(path, JSON.stringify(kept));
-  const dead = runRecordPath(runsDir, kept.marker, kept.pid);
-  writeFileSync(dead, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker }));
-  // Once read, the record turns into a folder that a file removal refuses.
-  const retire = (recordPath) => {
-    rmSync(recordPath);
-    mkdirSync(join(recordPath, 'inside'), { recursive: true });
-  };
-  const unremoved = [];
-  assert.equal(acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { retire }, unremoved }), path);
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
-  assert.deepEqual(unremoved, [dead]);
-});
-
-test('an ended run\'s record that cannot be removed is no live run: the run proceeds and names the file to remove', { skip: process.platform !== 'darwin' }, async () => {
-  const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
-  appLock(context, Date.now() + 60 * 60_000);
-  const runs = join(context.stateDir, 'desktop-runs');
-  mkdirSync(runs, { recursive: true });
-  for (let n = 0; n < 4; n += 1) writeFileSync(join(runs, `kept${n}.json`), JSON.stringify({ pid: 999999, marker: `kept${n}`, project: 'ws', title: 'Gone Task - ws - Antigravity', app: true }));
-  const ended = join(runs, `${NONCE}.json`);
-  writeFileSync(ended, JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true }));
-  // An immutable file: its removal fails with EPERM, as a file the user cannot remove would.
-  assert.equal(spawnSync('chflags', ['uchg', ended]).status, 0);
-  try {
-    const { envelope } = await run(context);
-    assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
-    assert.ok(envelope.warnings.some((warning) => warning.includes(ended) && /could not be removed/.test(warning)), envelope.warnings.join(' | '));
-    assert.equal(envelope.warnings.filter((warning) => warning.includes(ended)).length, 1, 'named once');
-    assert.ok(envelope.warnings.some((warning) => warning.includes(ended) && /later runs count it .* until it is removed/.test(warning)), envelope.warnings.join(' | '));
-    assert.ok(existsSync(ended));
-    // Only the run that found it ended leaves it out: a later run counts it
-    // again, here as the fifth of five runs, and names where to remove it.
-    const later = (await run(context)).envelope;
-    assert.equal(later.status, 'blocked', JSON.stringify(later));
-    assert.equal(later.evidence.blocked_reason, 'too_many_runs');
-    assert.ok(later.warnings.some((warning) => warning.includes(`remove its file in ${runs}`)), later.warnings.join(' | '));
-    assert.ok(existsSync(ended));
-  } finally {
-    spawnSync('chflags', ['nouchg', ended]);
-  }
-});
-
-test('taking over an ended run\'s lock leaves a legacy-named record alone, and an older runner\'s rewrite of it during the retire pause survives', () => {
-  for (const rewrite of [false, true]) {
-    const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
-    const path = join(directory, 'desktop.lock');
-    const runsDir = join(directory, 'desktop-runs');
-    mkdirSync(runsDir);
-    const kept = { pid: 999999999, expiresAt: Date.now() + 60_000, app: true, conversation: 'Task - ws', marker: 'feedface', project: 'ws' };
-    writeFileSync(path, JSON.stringify(kept));
-    const deadRecord = JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: kept.pid, marker: kept.marker });
-    const invocation = runRecordPath(runsDir, kept.marker, kept.pid);
-    writeFileSync(invocation, deadRecord);
-    // The ended run's record under an older runner's legacy name `<marker>.json`.
-    const legacy = join(runsDir, `${kept.marker}.json`);
-    writeFileSync(legacy, deadRecord);
-    // An older runner, resumed on the same conversation, rewrites the legacy
-    // record while the retirement pauses.
-    let paused = false;
-    const retire = () => {
-      if (paused) return;
-      paused = true;
-      if (rewrite) writeFileSync(legacy, JSON.stringify({ project: 'ws', title: 'Task - ws', app: true, pid: process.pid, marker: kept.marker }));
-    };
-    acquireLock(path, Date.now() + 60_000, { pid: process.ppid, ended: { ...kept }, runsDir, hooks: { retire } });
-    assert.ok(paused, 'the retirement read the dead invocation\'s record');
-    assert.equal(JSON.parse(readFileSync(path, 'utf8')).pid, process.ppid);
-    assert.deepEqual(readdirSync(runsDir), [basename(legacy)]);
-    assert.equal(JSON.parse(readFileSync(legacy, 'utf8')).pid, rewrite ? process.pid : kept.pid);
-  }
-});
-
 test('the lock is never written through a file planted at its temporary name', { skip: process.platform === 'win32' }, () => {
   const directory = mkdtempSync(join(tmpdir(), 'agybird-dr-lock-'));
   const path = join(directory, 'desktop.lock');
@@ -1629,25 +1451,6 @@ test('on a sidebar with no status groups (2.38), the evidence that frees a kept 
   records(other, { pid: 999998 });
   assert.equal((await run(other)).envelope.evidence.blocked_reason, 'too_many_runs');
   assert.equal(readdirSync(runs(other)).length, 5);
-});
-
-test('the whole recovery path neither follows a linked record nor stalls on a FIFO in the runs folder', { skip: process.platform === 'win32', timeout: 60_000 }, async () => {
-  const context = setup({ earlier: { title: TITLE, running: false, message: OWN }, sidebarUngrouped: true });
-  appLock(context, Date.now() + 60 * 60_000);
-  const runs = join(context.stateDir, 'desktop-runs');
-  mkdirSync(runs, { recursive: true });
-  writeFileSync(join(runs, `${NONCE}.json`), JSON.stringify({ pid: 999999999, marker: NONCE, project: 'ws', title: TITLE, app: true }));
-  // A link to a record of a gone run elsewhere (a scan that follows it would
-  // remove or count it), and a FIFO no one writes to (one that opens it stalls).
-  const outside = join(mkdtempSync(join(tmpdir(), 'agybird-dr-outside-')), 'target.json');
-  const target = JSON.stringify({ pid: 999999, marker: 'outside', project: 'ws', title: 'Gone Task - ws - Antigravity' });
-  writeFileSync(outside, target);
-  symlinkSync(outside, join(runs, 'linked.json'));
-  assert.equal(spawnSync('mkfifo', [join(runs, 'pipe.json')]).status, 0);
-  const { envelope } = await run(context);
-  assert.equal(envelope.status, 'success', envelope.warnings.join(' | '));
-  assert.deepEqual(readdirSync(runs).sort(), ['linked.json', 'pipe.json']);
-  assert.equal(readFileSync(outside, 'utf8'), target);
 });
 
 test('a sidebar with no status groups keeps the run on screen with the app lock held', async () => {
