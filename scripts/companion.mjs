@@ -393,7 +393,7 @@ async function executeJob(directory, job, env) {
           const remembered = at >= 0 && job.request.runnerArgs[at + 1] === 'remember';
           return remembered
             ? `The conversation that asked for this grant (${id}) no longer exists in agy; the rule you approved with --grant-scope remember stays in the Antigravity project. Run the task again with --fresh and without --approve.`
-            : `The conversation that asked for this grant (${id}) no longer exists in agy, and the one-time grant was taken back; run the task again with --fresh and without --approve.`;
+            : `The conversation that asked for this grant (${id}) no longer exists in agy; run the task again with --fresh and without --approve.`;
         }
         return warning.replace('no longer exists in agy; rerun with --new-session', 'no longer exists in agy; rerun the same command with --fresh');
       }) };
