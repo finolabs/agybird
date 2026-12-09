@@ -419,6 +419,18 @@ test('refuses a grant when no session was ever recorded for the workspace', asyn
   assert.match(envelope.warnings.join('\n'), /needs a session to resume/);
 });
 
+test('refuses to run with a state directory that others can write to', { skip: typeof process.getuid !== 'function' }, async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'agybird-open-state-'));
+  chmodSync(stateDir, 0o777);
+  const result = await runRunner({ stateDir });
+  const envelope = parseSingleEnvelope(result.stdout);
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(envelope.status, 'error');
+  assert.match(envelope.warnings.join('\n'), /Refusing the state directory .*group or others can write/);
+  assert.deepEqual(readdirSync(stateDir), [], 'nothing is read from or written to it');
+});
+
 test('removes a once-grant that a killed run left behind, on the next run', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'agybird-killed-'));
   const projects = mkdtempSync(join(tmpdir(), 'agybird-killed-projects-'));

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   acquireGrantLock,
   applyGrants,
+  checkStateDirectory,
   clearGrantJournal,
   journalGrant,
   liveGrantLock,
@@ -28,6 +29,10 @@ function projectFile(directory, allow = []) {
   return path;
 }
 
+function statMode(path) {
+  return statSync(path).mode;
+}
+
 const dead = () => false;
 const alive = () => true;
 
@@ -42,7 +47,7 @@ test('undoes a grant whose run was killed before it could clean up', () => {
     applyGrants(path, ['command(git push)']);
     assert.match(readFileSync(path, 'utf8'), /git push/, 'the grant is on disk while the run holds it');
 
-    const warnings = recoverAbandonedGrants(state, dead);
+    const warnings = recoverAbandonedGrants(state, dead, projects);
 
     assert.equal(readFileSync(path, 'utf8'), original, 'the project file is restored byte for byte');
     assert.equal(warnings.length, 1);
@@ -62,7 +67,7 @@ test('leaves a journal alone while its run is still going', () => {
     journalGrant({ path, previous: readFileSync(path, 'utf8') }, state);
     applyGrants(path, ['command(git push)']);
 
-    assert.deepEqual(recoverAbandonedGrants(state, alive), []);
+    assert.deepEqual(recoverAbandonedGrants(state, alive, projects), []);
     assert.match(readFileSync(path, 'utf8'), /git push/, 'a live run keeps the grant it is using');
     assert.equal(readdirSync(state).length, 1, 'its journal survives for its own cleanup');
   } finally {
@@ -79,7 +84,7 @@ test('clears the journal when the run cleans up normally', () => {
     clearGrantJournal(journalGrant({ path, previous: readFileSync(path, 'utf8') }, state));
 
     assert.deepEqual(readdirSync(state), []);
-    assert.deepEqual(recoverAbandonedGrants(state, dead), [], 'nothing is left to recover');
+    assert.deepEqual(recoverAbandonedGrants(state, dead, projects), [], 'nothing is left to recover');
   } finally {
     rmSync(state, { recursive: true, force: true });
     rmSync(projects, { recursive: true, force: true });
@@ -157,8 +162,8 @@ test('reports rather than throws when the recorded project can no longer be writ
   const state = temporaryDirectory();
   const projects = temporaryDirectory();
   try {
-    journalGrant({ path: join(projects, 'gone', 'project.json'), previous: '{}' }, state);
-    const warnings = recoverAbandonedGrants(state, dead);
+    journalGrant({ path: join(projects, 'gone.json'), previous: '{}' }, state);
+    const warnings = recoverAbandonedGrants(state, dead, projects);
 
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /Could not remove/);
@@ -166,5 +171,122 @@ test('reports rather than throws when the recorded project can no longer be writ
   } finally {
     rmSync(state, { recursive: true, force: true });
     rmSync(projects, { recursive: true, force: true });
+  }
+});
+
+test('leaves a journal alone when it names a file outside the projects directory', () => {
+  const state = temporaryDirectory();
+  const projects = temporaryDirectory();
+  const elsewhere = temporaryDirectory();
+  try {
+    const victim = join(elsewhere, 'victim.json');
+    writeFileSync(victim, 'untouched');
+    // A sibling folder whose name starts like the projects directory, and a path
+    // that climbs back out of it, are both outside it.
+    const lookalike = `${projects}-other`;
+    mkdirSync(lookalike);
+    const journals = [
+      { path: victim, previous: 'overwritten' },
+      { path: join(projects, '..', `${projects.split(/[\\/]/).pop()}-other`, 'p.json'), previous: 'overwritten' },
+      { path: join(projects, 'nested', 'p.json'), previous: 'overwritten' },
+      { path: join(projects, 'p.txt'), previous: 'overwritten' },
+      { path: 'p.json', previous: 'overwritten' },
+    ];
+    journals.forEach((journal, index) => {
+      writeFileSync(join(state, `pending-grant-${900000 + index}.json`), JSON.stringify(journal));
+    });
+
+    const warnings = recoverAbandonedGrants(state, dead, projects);
+
+    assert.equal(readFileSync(victim, 'utf8'), 'untouched', 'a foreign file is never written');
+    assert.equal(warnings.length, journals.length, 'each foreign entry is reported');
+    for (const warning of warnings) assert.match(warning, /not an Antigravity project file/);
+    assert.equal(readdirSync(state).length, journals.length, 'the journals are left for the user to inspect');
+    rmSync(lookalike, { recursive: true, force: true });
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+    rmSync(projects, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+test('does not write through a project file that is a symbolic link', { skip: process.platform === 'win32' }, () => {
+  const state = temporaryDirectory();
+  const projects = temporaryDirectory();
+  const elsewhere = temporaryDirectory();
+  try {
+    const victim = join(elsewhere, 'victim.json');
+    writeFileSync(victim, 'untouched');
+    symlinkSync(victim, join(projects, 'linked.json'));
+    journalGrant({ path: join(projects, 'linked.json'), previous: 'overwritten' }, state);
+
+    const warnings = recoverAbandonedGrants(state, dead, projects);
+
+    assert.equal(readFileSync(victim, 'utf8'), 'untouched');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /not an Antigravity project file/);
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+    rmSync(projects, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+const posix = typeof process.getuid === 'function';
+
+test('accepts a private state directory and returns its real path', { skip: !posix }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const state = join(parent, 'state');
+    assert.equal(checkStateDirectory(state), realpathSync(state), 'a missing directory is created');
+    assert.equal(statMode(state) & 0o077, 0, 'and created private, whatever the umask');
+
+    const link = join(parent, 'link');
+    symlinkSync(state, link);
+    assert.equal(checkStateDirectory(link), realpathSync(state), 'a link is resolved once, and the target is what is used');
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('refuses a state directory that others can write to', { skip: !posix }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const state = join(parent, 'state');
+    mkdirSync(state);
+    chmodSync(state, 0o777);
+    assert.throws(() => checkStateDirectory(state), /group or others can write/);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('refuses a state directory that its group can write to', { skip: !posix }, () => {
+  const parent = temporaryDirectory();
+  try {
+    const state = join(parent, 'state');
+    mkdirSync(state);
+    chmodSync(state, 0o775);
+    assert.throws(() => checkStateDirectory(state), /group or others can write/);
+    assert.equal(statMode(state) & 0o777, 0o775, 'it is refused, not tightened');
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('refuses a state directory inside a folder that others can write to', { skip: !posix }, () => {
+  const parent = temporaryDirectory();
+  try {
+    chmodSync(parent, 0o777);
+    const state = join(parent, 'state');
+    mkdirSync(state, { mode: 0o700 });
+    chmodSync(state, 0o700);
+    assert.throws(() => checkStateDirectory(state), /can be replaced/);
+
+    chmodSync(parent, 0o1777);
+    assert.equal(checkStateDirectory(state), realpathSync(state), 'a sticky folder, like /tmp, is fine');
+  } finally {
+    chmodSync(parent, 0o700);
+    rmSync(parent, { recursive: true, force: true });
   }
 });

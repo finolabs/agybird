@@ -7,6 +7,7 @@ import {
   closeSync,
   constants,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -312,6 +313,38 @@ export function createProject(cwd, name, { directory = PROJECTS_DIRECTORY, git =
 }
 
 const STATE_DIRECTORY = join(homedir(), '.agybird');
+
+// Recovery writes back the file a grant journal names, so whoever can write to
+// the state directory, or replace it or a folder above it, could choose what the
+// runner overwrites. The directory is resolved once to its real path, which the
+// run then uses for everything: no link is followed again, and every folder on
+// that path is one only the user or root can change, so it cannot be swapped
+// between this check and its use. A directory the group can write to is refused
+// rather than tightened: a journal may already have been planted in it. A
+// missing one is created private, so a umask of 002 does not cause that.
+// Windows has no POSIX owner or mode to check.
+export function checkStateDirectory(directory) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const real = (realpathSync.native ?? realpathSync)(directory);
+  if (typeof process.getuid !== 'function') return real;
+  const uid = process.getuid();
+  const own = lstatSync(real);
+  if (!own.isDirectory() || own.uid !== uid) {
+    throw new Error(`Refusing the state directory ${real}: it is not a directory owned by the current user`);
+  }
+  if (own.mode & 0o022) {
+    throw new Error(`Refusing the state directory ${real}: group or others can write to it; run chmod go-w ${JSON.stringify(real)} if that is not intended`);
+  }
+  for (let folder = dirname(real); ; folder = dirname(folder)) {
+    const above = lstatSync(folder);
+    const othersWrite = (above.mode & 0o022) !== 0 && (above.mode & 0o1000) === 0;
+    if ((above.uid !== uid && above.uid !== 0) || othersWrite) {
+      throw new Error(`Refusing the state directory ${real}: it can be replaced by another user through ${folder}`);
+    }
+    if (dirname(folder) === folder) break;
+  }
+  return real;
+}
 
 // One objective is one conversation. Threading the id back by hand is a
 // convention the calling agent can silently drop, and a dropped id restarts the
@@ -636,7 +669,26 @@ export function otherLiveRuns(cwd, conversationId, ownPath, directory = STATE_DI
 
 // Undo every grant whose run is gone. A journal belonging to a live process is
 // left alone: that run is still using its grant and will clean up after itself.
-export function recoverAbandonedGrants(directory = STATE_DIRECTORY, isRunning = processIsRunning) {
+// The project file a journal entry may name: a regular file directly in the
+// projects directory, the only place the runner writes grants to. Anything else
+// is null, whatever the journal says.
+function journaledProjectFile(recorded, projectsDirectory) {
+  if (!isAbsolute(recorded)) return null;
+  const projects = resolve(projectsDirectory);
+  const name = basename(recorded);
+  const path = join(projects, name);
+  if (!name.endsWith('.json') || resolve(recorded) !== path) return null;
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    // A project that is gone or unreadable is reported as one that cannot be written.
+    return { path, problem: error.message };
+  }
+  return stat.isFile() ? { path, problem: null } : null;
+}
+
+export function recoverAbandonedGrants(directory = STATE_DIRECTORY, isRunning = processIsRunning, projectsDirectory = PROJECTS_DIRECTORY) {
   let entries;
   try {
     entries = readdirSync(directory);
@@ -653,8 +705,14 @@ export function recoverAbandonedGrants(directory = STATE_DIRECTORY, isRunning = 
     const path = join(directory, entry);
     const record = readJsonOrNull(path);
     if (typeof record?.path === 'string' && typeof record?.previous === 'string') {
+      const target = journaledProjectFile(record.path, projectsDirectory);
+      if (target === null) {
+        warnings.push(`Left ${path} alone: it names ${record.path}, which is not an Antigravity project file in ${resolve(projectsDirectory)}`);
+        continue;
+      }
       try {
-        revertGrants(record);
+        if (target.problem) throw new Error(target.problem);
+        revertGrants({ path: target.path, previous: record.previous });
         warnings.push(
           `Removed a one-time allow-rule that an interrupted run left in ${basename(record.path)}`,
         );
@@ -1738,10 +1796,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const project = ensureProject(options.cwd, env.AGYBIRD_PROJECTS_DIR || PROJECTS_DIRECTORY);
     options.project = project.id;
 
-    const stateDirectory = env.AGYBIRD_STATE_DIR || STATE_DIRECTORY;
+    const stateDirectory = checkStateDirectory(env.AGYBIRD_STATE_DIR || STATE_DIRECTORY);
     // Before anything else, undo any one-time grant an earlier run was killed
     // before it could remove. The user is told, rather than it being fixed invisibly.
-    const recovered = recoverAbandonedGrants(stateDirectory);
+    const recovered = recoverAbandonedGrants(stateDirectory, processIsRunning, env.AGYBIRD_PROJECTS_DIR || PROJECTS_DIRECTORY);
 
     const fromRecord = options.conversation === undefined;
     const resumed = resolveSession(options, stateDirectory);
