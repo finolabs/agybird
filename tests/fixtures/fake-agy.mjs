@@ -51,6 +51,8 @@ if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conver
   // A flat step event (no nested step object) before the exact stderr line.
   if (prompt.includes('FLAT_PLANNER')) emit({ event: 'step_update', conversation_id: id, step_index: 0, state: 'DONE', step_type: 'planner_response' });
   if (prompt.includes('FLAT_SUBAGENT')) emit({ event: 'step_update', conversation_id: id, subagent_info: { subagents: [{ type_name: 'research', conversation_id: 'sub-conv-flat' }] } });
+  // A step event with no step id, index, type or nested object.
+  if (prompt.includes('SPARSE_STEP')) emit({ event: 'step_update', conversation_id: id });
   // A frame that is no event, a cut-off step say, before the rest.
   if (prompt.includes('MALFORMED')) process.stdout.write('{"event":"step_update","step_update":{"step_type":\n');
   process.stderr.write(`error: ${notice}\n`);
@@ -78,7 +80,8 @@ if (prompt.includes('CASE_GONE_CONVERSATION') && process.argv.includes('--conver
     }
     emit(result);
   }
-  process.exit(1);
+  // exit 3: the agent or model failed mid-turn.
+  process.exit(prompt.includes('EXIT_3') ? 3 : 1);
 }
 
 function emit(event) {

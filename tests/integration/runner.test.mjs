@@ -352,6 +352,22 @@ for (const shape of ['FLAT_PLANNER', 'FLAT_SUBAGENT']) {
   });
 }
 
+for (const [shape, exitCode] of [['EXIT_3', 3], ['SPARSE_STEP', 1]]) {
+  test(`does not call the conversation gone and records the run as before (${shape})`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-record-'));
+    const path = writeSession(cwd, 'conversation-b', fakeState);
+    const newer = JSON.parse(readFileSync(path, 'utf8'));
+    writeSession(cwd, 'conversation-q', fakeState);
+    // A newer record lands mid-run; a run not called gone then records its own conversation.
+    writeFileSync(join(cwd, 'fake-agy-record.json'), JSON.stringify({ path, record: newer }));
+    const envelope = parseSingleEnvelope((await runRunner({ prompt: `CASE_GONE_CONVERSATION ${shape}`, cwd })).stdout);
+    assert.equal(envelope.evidence.agy_exit_code, exitCode);
+    assert.equal(envelope.status, 'error');
+    assert.doesNotMatch(envelope.warnings.join('\n'), /no longer exists/);
+    assert.equal(readSession(cwd, fakeState), 'conversation-q');
+  });
+}
+
 for (const shape of ['MALFORMED', 'MALFORMED STDERR_ONLY']) {
   test(`does not call the conversation gone after a malformed stdout frame (${shape})`, async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'agybird-not-gone-malformed-'));

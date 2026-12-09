@@ -358,12 +358,12 @@ export function writeSession(cwd, conversationId, directory = STATE_DIRECTORY) {
   return path;
 }
 
-// Only a complete startup failure can show that a conversation is gone.
-// The structured evidence must come from the only terminal result; stderr is
+// Only a complete startup failure, exit 1, can show that a conversation is gone
+// (exit 3 is a mid-turn agent or model failure). The structured evidence must come from the only terminal result; stderr is
 // used only for older streams that have none. A stdout line that is no event
 // may hide turn activity, so it rules the diagnosis out.
 function conversationGone(parsed, { exitCode, stderr, timedOut, overflowed }, conversationId) {
-  if (exitCode === 0 || timedOut || overflowed || parsed.sawTurnActivity || parsed.sawMalformedEvent
+  if (exitCode !== 1 || timedOut || overflowed || parsed.sawTurnActivity || parsed.sawMalformedEvent
     || parsed.finishedReason === 'print_timeout' || PRINT_TIMEOUT_EXPIRED.test(stderr)) return false;
   const notice = `conversation "${conversationId}" not found`;
   if (parsed.sawTerminalResult) {
@@ -947,9 +947,11 @@ export function createStreamParser() {
     if (toolUpdate) mergeToolCall(state.toolCalls, toolUpdate);
     const subagents = normalizeSubagentInfo(step ?? event);
     // A step counts whether nested or flat: a flat event names its own step
-    // (a planner step, say) or adds a subagent.
+    // (a planner step, say) or adds a subagent. A step event counts even with
+    // nothing in it.
     const flatStep = !step && (firstDefined(event.step_type, event.step_index, event.step_id) !== undefined || subagents.length > 0);
-    if (toolUpdate || (step && typeof step === 'object') || flatStep) state.sawTurnActivity = true;
+    const stepEvent = typeof eventName === 'string' && /^step(_|$)/.test(eventName);
+    if (toolUpdate || (step && typeof step === 'object') || flatStep || stepEvent) state.sawTurnActivity = true;
 
     const subagentStepDone = COMPLETED_STATUS.includes(toolUpdate?.status);
     for (const sub of subagents) {
